@@ -38,6 +38,7 @@ proc read_rm_sources {} {
    read_vhdl -vhdl2008 "$root/src/char_gen.vhd"
    read_vhdl -vhdl2008 "$root/src/screen_ram.vhd"
    read_vhdl -vhdl2008 "$root/src/sd_spi_ctrl.vhd"
+   read_vhdl -vhdl2008 "$root/src/qspi_flash_s25flxxxl.vhdl"
    read_vhdl -vhdl2008 "$root/src/picosoc_top.vhd"
    read_vhdl -vhdl2008 "$root/src/rm_top.vhd"
 }

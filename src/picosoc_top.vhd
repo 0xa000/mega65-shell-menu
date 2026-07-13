@@ -8,6 +8,9 @@
 --   0x8000_0104                SD_ADDR  sector address (32-bit)
 --   0x8000_0200..0x8000_03FC   SD sector buffer (128 × 32-bit, little-endian)
 --   0x8002_0000..0x8002_0F9C   Screen RAM  (80×50 chars, 4 per 32-bit word)
+--   0x8004_0000                QSPI_CTRL  write: action byte; read: status bits
+--   0x8004_0004                QSPI_ADDR  flash block address (32-bit)
+--   0x8004_0200..0x8004_03FC   QSPI sector buffer (128 × 32-bit, read-only)
 --
 -- UART_BOOT generic (default true):
 --   true  — CPU is held in reset; upload firmware via the bootloader protocol
@@ -52,7 +55,14 @@ entity picosoc_top is
     scrn_we_o    : out std_logic_vector(3 downto 0);
     scrn_addr_o  : out std_logic_vector(9 downto 0);  -- word address 0..999
     scrn_wdata_o : out std_logic_vector(31 downto 0);
-    scrn_rdata_i : in  std_logic_vector(31 downto 0)
+    scrn_rdata_i : in  std_logic_vector(31 downto 0);
+
+    -- QSPI flash (0x8004_0000; connect to board QSPI pins or tie off)
+    qspi_db_o    : out std_logic_vector(3 downto 0);
+    qspi_db_i    : in  std_logic_vector(3 downto 0);
+    qspi_db_oe_o : out std_logic;
+    qspi_csn_o   : out std_logic;
+    qspi_clk_o   : out std_logic
   );
 end entity picosoc_top;
 
@@ -117,6 +127,7 @@ architecture rtl of picosoc_top is
   signal sel_gpio     : std_logic;
   signal sel_sd       : std_logic;
   signal sel_scrn     : std_logic;
+  signal sel_qspi     : std_logic;
   signal cpu_wr_en    : std_logic;     -- CPU RAM write this cycle
 
   signal mem_ready_r  : std_logic := '0';
@@ -126,8 +137,12 @@ architecture rtl of picosoc_top is
   signal leds_r       : std_logic_vector(1 downto 0)  := (others => '0');
 
   -- SD controller bus signals
-  signal sd_bus_ready : std_logic := '0';
-  signal sd_bus_rdata : std_logic_vector(31 downto 0) := (others => '0');
+  signal sd_bus_ready   : std_logic := '0';
+  signal sd_bus_rdata   : std_logic_vector(31 downto 0) := (others => '0');
+
+  -- QSPI controller bus signals
+  signal qspi_bus_ready : std_logic := '0';
+  signal qspi_bus_rdata : std_logic_vector(31 downto 0) := (others => '0');
 
   -- -----------------------------------------------------------------------
   -- CPU reset (external AND boot FSM)
@@ -194,10 +209,11 @@ begin
       mem_rdata => cpu_mem_rdata
     );
 
-  cpu_mem_ready <= mem_ready_r or sd_bus_ready;
-  cpu_mem_rdata <= bram_rdout      when sel_ram_d  = '1'
-                   else scrn_rdata_i when sel_scrn_d = '1'
-                   else sd_bus_rdata when sd_bus_ready = '1'
+  cpu_mem_ready <= mem_ready_r or sd_bus_ready or qspi_bus_ready;
+  cpu_mem_rdata <= bram_rdout        when sel_ram_d     = '1'
+                   else scrn_rdata_i  when sel_scrn_d   = '1'
+                   else sd_bus_rdata  when sd_bus_ready  = '1'
+                   else qspi_bus_rdata when qspi_bus_ready = '1'
                    else gpio_rdata_r;
   leds          <= leds_r;
 
@@ -211,19 +227,22 @@ begin
   -- -----------------------------------------------------------------------
   -- Address decode
   --   RAM:   addr[31:16] = 0x0000
-  --   SCRN:  addr[31]='1', addr[17]='1'              → 0x8002_0000..0x8002_07CC
-  --   GPIO:  addr[31]='1', addr[17]='0', addr[9:8]="00"  → 0x8000_0000..0x8000_00FF
-  --   SD:    addr[31]='1', addr[17]='0', addr[9:8]/="00" → 0x8000_0100..0x8000_03FF
+  --   GPIO:  addr[31]='1', addr[18:17]="00", addr[9:8]="00"  → 0x8000_0000..0x8000_00FF
+  --   SD:    addr[31]='1', addr[18:17]="00", addr[9:8]/="00" → 0x8000_0100..0x8000_03FF
+  --   SCRN:  addr[31]='1', addr[18:17]="01"                  → 0x8002_0000..
+  --   QSPI:  addr[31]='1', addr[18:17]="10"                  → 0x8004_0000..
   -- -----------------------------------------------------------------------
   sel_ram  <= '1' when cpu_mem_addr(31 downto 16) = x"0000" else '0';
-  sel_scrn <= '1' when cpu_mem_addr(31) = '1'
-                   and cpu_mem_addr(17) = '1' else '0';
   sel_gpio <= '1' when cpu_mem_addr(31) = '1'
-                   and cpu_mem_addr(17) = '0'
+                   and cpu_mem_addr(18 downto 17) = "00"
                    and cpu_mem_addr(9 downto 8) = "00" else '0';
   sel_sd   <= '1' when cpu_mem_addr(31) = '1'
-                   and cpu_mem_addr(17) = '0'
+                   and cpu_mem_addr(18 downto 17) = "00"
                    and cpu_mem_addr(9 downto 8) /= "00" else '0';
+  sel_scrn <= '1' when cpu_mem_addr(31) = '1'
+                   and cpu_mem_addr(18 downto 17) = "01" else '0';
+  sel_qspi <= '1' when cpu_mem_addr(31) = '1'
+                   and cpu_mem_addr(18 downto 17) = "10" else '0';
 
   -- CPU is writing to RAM this cycle (for bram_we mux)
   cpu_wr_en <= '1' when cpu_mem_valid = '1' and mem_ready_r = '0'
@@ -481,6 +500,27 @@ begin
       sd_clk    => sd_clk_o,
       sd_mosi   => sd_mosi_o,
       sd_miso   => sd_miso_i
+    );
+
+  -- -----------------------------------------------------------------------
+  -- QSPI flash controller (0x8004_0000)
+  -- -----------------------------------------------------------------------
+  i_qspi : entity work.qspi_flash
+    port map (
+      clk        => clk,
+      resetn     => resetn,
+      sel        => sel_qspi,
+      bus_valid  => cpu_mem_valid,
+      bus_addr   => cpu_mem_addr(9 downto 2),
+      bus_wdata  => cpu_mem_wdata,
+      bus_wstrb  => cpu_mem_wstrb,
+      bus_rdata  => qspi_bus_rdata,
+      bus_ready  => qspi_bus_ready,
+      qspi_db    => qspi_db_o,
+      qspi_db_in => qspi_db_i,
+      qspi_db_oe => qspi_db_oe_o,
+      qspi_csn   => qspi_csn_o,
+      qspi_clock => qspi_clk_o
     );
 
 end architecture rtl;

@@ -87,6 +87,13 @@ architecture synthesis of rm_top is
 
 
    signal soc_leds  : std_logic_vector(1 downto 0);
+   -- QSPI flash signals (routed through reserved DFX boundary bits)
+   -- rsv_o: [0]=csn [1]=clk [2]=db_oe [6:3]=db;  rsv_i: [3:0]=db_in
+   signal qspi_db    : std_logic_vector(3 downto 0);
+   signal qspi_db_in : std_logic_vector(3 downto 0);
+   signal qspi_db_oe : std_logic;
+   signal qspi_csn   : std_logic;
+   signal qspi_clk   : std_logic;
    -- pixel_gen → char_gen (raw timing)
    signal vid_hcount : std_logic_vector(10 downto 0);
    signal vid_vcount : std_logic_vector( 9 downto 0);
@@ -130,7 +137,12 @@ begin
       scrn_we_o    => scrn_we,
       scrn_addr_o  => scrn_addr,
       scrn_wdata_o => scrn_wdata,
-      scrn_rdata_i => scrn_rdata_a
+      scrn_rdata_i => scrn_rdata_a,
+      qspi_db_o    => qspi_db,
+      qspi_db_i    => qspi_db_in,
+      qspi_db_oe_o => qspi_db_oe,
+      qspi_csn_o   => qspi_csn,
+      qspi_clk_o   => qspi_clk
    );
 
    i_screen_ram : entity work.screen_ram
@@ -205,7 +217,13 @@ begin
    drp_req_o        <= '0';
    -- clkctl="00000000": shell leaves core MMCMs at their 54 MHz parking default
    clkctl_o         <= (others => '0');
-   rm_alive_o       <= '1';
-   rsv_o            <= (others => '0');
+   rm_alive_o          <= '1';
+   -- Route QSPI through reserved DFX boundary bits (static must connect to board pins)
+   rsv_o(0)            <= qspi_csn;
+   rsv_o(1)            <= qspi_clk;
+   rsv_o(2)            <= qspi_db_oe;
+   rsv_o(6 downto 3)   <= qspi_db;
+   rsv_o(15 downto 7)  <= (others => '0');
+   qspi_db_in          <= rsv_i(3 downto 0);
 
 end architecture synthesis;
