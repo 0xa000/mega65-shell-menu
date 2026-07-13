@@ -1,0 +1,8 @@
+build/
+firmware/*.o
+.Xil/
+*.jou
+*.log
+*.str
+vivado*.zip
+clockInfo.txt

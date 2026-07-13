@@ -1,0 +1,106 @@
+# PicoRV32 menu RM — DFX build script (child of the M2M Wukong thin shell).
+#
+# Links the PicoRV32 SoC RM against the already-locked static checkpoint from
+# MiSTer2MEGA65/CORE/build-wukong-dfx/static_locked.dcp.  Follows the same
+# stage-based pattern as MiSTer2MEGA65/CORE/wukong-dfx-build.tcl.
+#
+# Usage (run from picorv32-menu/ or via the Makefile):
+#   vivado -mode batch -source scripts/build.tcl -tclargs rm_elab
+#   vivado -mode batch -source scripts/build.tcl -tclargs rm_synth
+#   vivado -mode batch -source scripts/build.tcl -tclargs impl
+#   vivado -mode batch -source scripts/build.tcl -tclargs verify
+
+set part xc7a100tfgg676-2
+
+set script_dir  [file dirname [file normalize [info script]]]
+set root        [file normalize "$script_dir/.."]
+set build_dir   [file normalize "$root/build"]
+set static_locked [file normalize "$root/../MiSTer2MEGA65/CORE/build-wukong-dfx/static_locked.dcp"]
+set picorv32_v  [file normalize "$root/ext/picorv32/picorv32.v"]
+
+set stage "rm_elab"
+if { $argc > 0 } { set stage [lindex $argv 0] }
+
+file mkdir $build_dir
+
+# ---------------------------------------------------------------------------
+# RM sources: picorv32 Verilog core + VHDL SoC wrapper + VHDL rm_top entity.
+# firmware_pkg.vhd is generated from the compiled firmware binary.
+# ---------------------------------------------------------------------------
+proc read_rm_sources {} {
+   global picorv32_v root build_dir
+   read_verilog $picorv32_v
+   read_vhdl -vhdl2008 "$build_dir/firmware_pkg.vhd"
+   read_vhdl -vhdl2008 "$root/src/video_timing.vhd"
+   read_vhdl -vhdl2008 "$root/src/tmds_encoder.vhd"
+   read_vhdl -vhdl2008 "$root/src/pixel_gen.vhd"
+   read_vhdl -vhdl2008 "$root/src/chargen_rom.vhd"
+   read_vhdl -vhdl2008 "$root/src/char_gen.vhd"
+   read_vhdl -vhdl2008 "$root/src/screen_ram.vhd"
+   read_vhdl -vhdl2008 "$root/src/sd_spi_ctrl.vhd"
+   read_vhdl -vhdl2008 "$root/src/picosoc_top.vhd"
+   read_vhdl -vhdl2008 "$root/src/rm_top.vhd"
+}
+
+# ---------------------------------------------------------------------------
+# rm_elab: quick elaboration check (no synthesis, no XDC)
+# ---------------------------------------------------------------------------
+if { $stage == "rm_elab" } {
+   read_rm_sources
+   synth_design -rtl -top rm_top -part $part
+   puts "== RM elaboration OK =="
+   exit 0
+}
+
+# ---------------------------------------------------------------------------
+# rm_synth: out-of-context synthesis.
+# firmware_pkg.vhd must exist in build/ before this stage (Makefile ensures).
+# ---------------------------------------------------------------------------
+if { $stage == "rm_synth" } {
+   read_rm_sources
+   synth_design -top rm_top -part $part -mode out_of_context
+   write_checkpoint -force "$build_dir/rm_picorv32_synth.dcp"
+   report_utilization -file "$build_dir/rm_picorv32_synth_util.rpt"
+   puts "== RM synthesis OK — $build_dir/rm_picorv32_synth.dcp =="
+   exit 0
+}
+
+# ---------------------------------------------------------------------------
+# impl: implement against the locked M2M Wukong static design.
+# No additional XDC needed — the pblock and static timing constraints are
+# already baked into static_locked.dcp; the PicoRV32 RM has no CDC crossings
+# that need RM-specific waivers.
+# ---------------------------------------------------------------------------
+if { $stage == "impl" } {
+   if { ![file exists $static_locked] } {
+      puts "ERROR: static_locked.dcp not found at $static_locked"
+      puts "       Run the M2M Wukong DFX link_a stage first."
+      exit 1
+   }
+   open_checkpoint $static_locked
+   read_checkpoint -cell RM "$build_dir/rm_picorv32_synth.dcp"
+
+   opt_design
+   place_design
+   route_design
+
+   write_checkpoint -force "$build_dir/config_picorv32_routed.dcp"
+   report_timing_summary -file "$build_dir/config_picorv32_timing.rpt"
+   report_utilization     -file "$build_dir/config_picorv32_util.rpt"
+   write_bitstream -force -bin_file "$build_dir/config_picorv32"
+   puts "== Implementation OK — $build_dir/config_picorv32_pblock_RM_partial.bin =="
+   exit 0
+}
+
+# ---------------------------------------------------------------------------
+# verify: pr_verify against the democore as the reference configuration.
+# ---------------------------------------------------------------------------
+if { $stage == "verify" } {
+   set ref [file normalize "$root/../MiSTer2MEGA65/CORE/build-wukong-dfx/config_democore_routed.dcp"]
+   pr_verify -initial $ref -additional "$build_dir/config_picorv32_routed.dcp"
+   puts "== pr_verify OK =="
+   exit 0
+}
+
+puts "ERROR: unknown stage '$stage' — valid: rm_elab rm_synth impl verify"
+exit 1
