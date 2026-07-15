@@ -118,6 +118,11 @@ architecture synthesis of rm_top is
    signal scrn_rdata_b : std_logic_vector(31 downto 0);
    -- char_gen → screen_ram Port B address
    signal scrn_vaddr : std_logic_vector(9 downto 0);
+   -- video registers: SoC ↔ char_gen (each side does its own CDC)
+   signal cg_raster        : std_logic_vector(9 downto 0);
+   signal vid_bg_color     : std_logic_vector(7 downto 0);
+   signal vid_border_color : std_logic_vector(7 downto 0);
+   signal vid_text_color   : std_logic_vector(7 downto 0);
 
 begin
 
@@ -143,7 +148,11 @@ begin
       qspi_db_i    => qspi_d_i,
       qspi_db_oe_o => soc_qspi_oe,
       qspi_csn_o   => qspi_csn_o,
-      qspi_clk_o   => qspi_clk_o
+      qspi_clk_o   => qspi_clk_o,
+      raster_i       => cg_raster,
+      bg_color_o     => vid_bg_color,
+      border_color_o => vid_border_color,
+      text_color_o   => vid_text_color
    );
 
    i_screen_ram : entity work.screen_ram
@@ -189,6 +198,10 @@ begin
       vsync_i      => vid_vsync,
       scrn_addr_o  => scrn_vaddr,
       scrn_rdata_i => scrn_rdata_b,
+      raster_o       => cg_raster,
+      bg_color_i     => vid_bg_color,
+      border_color_i => vid_border_color,
+      text_color_i   => vid_text_color,
       de_o         => cg_de,
       hsync_o      => cg_hsync,
       vsync_o      => cg_vsync,

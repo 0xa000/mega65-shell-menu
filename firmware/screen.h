@@ -19,6 +19,22 @@
 #define SCRN_ROWS  50
 #define SCRN_BASE  ((volatile unsigned char *)0x80020000u)
 
+/*
+ * Character-generator registers at 0x8006_0000 (see picosoc_top.vhd).
+ *
+ * VID_RASTER (read-only) is the current raster line, 0..749: it counts
+ * straight through blanking, so 0..719 is the visible frame and >= 720
+ * means vertical blanking.
+ *
+ * The colour registers hold palette indices [7:0].  The palette itself is
+ * not implemented yet: writes are stored and read back, but have no visual
+ * effect for now.
+ */
+#define VID_RASTER (*(volatile unsigned int *)0x80060000u)
+#define VID_BG     (*(volatile unsigned int *)0x80060004u)
+#define VID_BORDER (*(volatile unsigned int *)0x80060008u)
+#define VID_TEXT   (*(volatile unsigned int *)0x8006000Cu)
+
 static inline void scrn_put(int row, int col, unsigned char ch)
 {
     SCRN_BASE[row * SCRN_COLS + col] = ch;

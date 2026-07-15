@@ -11,6 +11,13 @@
 --   0x8004_0000                QSPI_CTRL  write: action byte; read: status bits
 --   0x8004_0004                QSPI_ADDR  flash block address (32-bit)
 --   0x8004_0200..0x8004_03FC   QSPI sector buffer (128 × 32-bit, read-only)
+--   0x8006_0000                VID_RASTER [9:0] read-only raster line
+--                              (0..749; counts through blanking, >=720 = vblank)
+--   0x8006_0004                VID_BG     [7:0] background colour palette index
+--   0x8006_0008                VID_BORDER [7:0] border colour palette index
+--   0x8006_000C                VID_TEXT   [7:0] text colour palette index
+--                              (colour registers are no-ops until the
+--                              palette exists in char_gen)
 --
 -- UART_BOOT generic (default true):
 --   true  — CPU is held in reset; upload firmware via the bootloader protocol
@@ -62,7 +69,16 @@ entity picosoc_top is
     qspi_db_i    : in  std_logic_vector(3 downto 0);
     qspi_db_oe_o : out std_logic;
     qspi_csn_o   : out std_logic;
-    qspi_clk_o   : out std_logic
+    qspi_clk_o   : out std_logic;
+
+    -- Video registers (0x8006_0000; connect to char_gen in rm_top).
+    -- raster_i is char_gen's raster line in the hdmi_clk domain (async to
+    -- clk; synchronized inside).  Colour outputs are registers held in the
+    -- clk domain; char_gen synchronizes them on its side.
+    raster_i       : in  std_logic_vector(9 downto 0);
+    bg_color_o     : out std_logic_vector(7 downto 0);
+    border_color_o : out std_logic_vector(7 downto 0);
+    text_color_o   : out std_logic_vector(7 downto 0)
   );
 end entity picosoc_top;
 
@@ -128,6 +144,7 @@ architecture rtl of picosoc_top is
   signal sel_sd       : std_logic;
   signal sel_scrn     : std_logic;
   signal sel_qspi     : std_logic;
+  signal sel_vid      : std_logic;
   signal cpu_wr_en    : std_logic;     -- CPU RAM write this cycle
 
   signal mem_ready_r  : std_logic := '0';
@@ -143,6 +160,19 @@ architecture rtl of picosoc_top is
   -- QSPI controller bus signals
   signal qspi_bus_ready : std_logic := '0';
   signal qspi_bus_rdata : std_logic_vector(31 downto 0) := (others => '0');
+
+  -- Video registers (0x8006_0000)
+  signal bg_color_r     : std_logic_vector(7 downto 0) := (others => '0');
+  signal border_color_r : std_logic_vector(7 downto 0) := (others => '0');
+  signal text_color_r   : std_logic_vector(7 downto 0) := (others => '0');
+  -- raster_i CDC (hdmi_clk → clk): 2-FF sync per bit, then commit only when
+  -- two consecutive samples agree.  The raster line changes once per
+  -- scanline (~1350 pixel clocks), so a sample torn across the increment
+  -- never repeats and is dropped by the equality check.
+  signal raster_meta : std_logic_vector(9 downto 0) := (others => '0');
+  signal raster_sync : std_logic_vector(9 downto 0) := (others => '0');
+  signal raster_prev : std_logic_vector(9 downto 0) := (others => '0');
+  signal raster_r    : std_logic_vector(9 downto 0) := (others => '0');
 
   -- -----------------------------------------------------------------------
   -- CPU reset (external AND boot FSM)
@@ -160,6 +190,7 @@ architecture rtl of picosoc_top is
   signal rx_sync    : std_logic_vector(1 downto 0) := (others => '1');
   attribute async_reg : string;
   attribute async_reg of rx_sync : signal is "true";
+  attribute async_reg of raster_meta, raster_sync : signal is "true";
   signal rx_state   : rx_state_t              := RX_IDLE;
   signal rx_clk_cnt : natural range 0 to CLK_DIV := 0;
   signal rx_bit_cnt : natural range 0 to 7    := 0;
@@ -237,6 +268,7 @@ begin
   --   SD:    addr[31]='1', addr[18:17]="00", addr[9:8]/="00" → 0x8000_0100..0x8000_03FF
   --   SCRN:  addr[31]='1', addr[18:17]="01"                  → 0x8002_0000..
   --   QSPI:  addr[31]='1', addr[18:17]="10"                  → 0x8004_0000..
+  --   VID:   addr[31]='1', addr[18:17]="11"                  → 0x8006_0000..
   -- -----------------------------------------------------------------------
   sel_ram  <= '1' when cpu_mem_addr(31 downto 16) = x"0000" else '0';
   sel_gpio <= '1' when cpu_mem_addr(31) = '1'
@@ -249,6 +281,8 @@ begin
                    and cpu_mem_addr(18 downto 17) = "01" else '0';
   sel_qspi <= '1' when cpu_mem_addr(31) = '1'
                    and cpu_mem_addr(18 downto 17) = "10" else '0';
+  sel_vid  <= '1' when cpu_mem_addr(31) = '1'
+                   and cpu_mem_addr(18 downto 17) = "11" else '0';
 
   -- CPU is writing to RAM this cycle (for bram_we mux)
   cpu_wr_en <= '1' when cpu_mem_valid = '1' and mem_ready_r = '0'
@@ -307,7 +341,10 @@ begin
       sel_ram_d   <= '0';
       sel_scrn_d  <= '0';
       if cpu_resetn = '0' then
-        leds_r <= (others => '0');
+        leds_r         <= (others => '0');
+        bg_color_r     <= (others => '0');
+        border_color_r <= (others => '0');
+        text_color_r   <= (others => '0');
       elsif cpu_mem_valid = '1' and mem_ready_r = '0' then
         if sel_ram = '1' then
           -- BRAM: registered read gives bram_rdout valid next cycle; assert
@@ -329,10 +366,49 @@ begin
             gpio_rdata_r <= (31 downto 2 => '0') & leds_r;
           end if;
           mem_ready_r <= '1';
+        elsif sel_vid = '1' then
+          -- Video registers; reads reuse gpio_rdata_r (the fallback leg of
+          -- the cpu_mem_rdata mux).
+          if cpu_mem_wstrb /= "0000" then
+            case cpu_mem_addr(3 downto 2) is
+              when "01"   => bg_color_r     <= cpu_mem_wdata(7 downto 0);
+              when "10"   => border_color_r <= cpu_mem_wdata(7 downto 0);
+              when "11"   => text_color_r   <= cpu_mem_wdata(7 downto 0);
+              when others => null;   -- VID_RASTER is read-only
+            end case;
+          end if;
+          case cpu_mem_addr(3 downto 2) is
+            when "00"   => gpio_rdata_r <= (31 downto 10 => '0') & raster_r;
+            when "01"   => gpio_rdata_r <= (31 downto  8 => '0') & bg_color_r;
+            when "10"   => gpio_rdata_r <= (31 downto  8 => '0') & border_color_r;
+            when others => gpio_rdata_r <= (31 downto  8 => '0') & text_color_r;
+          end case;
+          mem_ready_r <= '1';
         end if;
       end if;
     end if;
   end process p_bus;
+
+  -- -----------------------------------------------------------------------
+  -- Video register plumbing.  Colour outputs are plain held registers;
+  -- raster_i is synchronized from the hdmi_clk domain (see the signal
+  -- declarations for the stability-filter rationale).
+  -- -----------------------------------------------------------------------
+  bg_color_o     <= bg_color_r;
+  border_color_o <= border_color_r;
+  text_color_o   <= text_color_r;
+
+  p_raster_sync : process (clk)
+  begin
+    if rising_edge(clk) then
+      raster_meta <= raster_i;
+      raster_sync <= raster_meta;
+      raster_prev <= raster_sync;
+      if raster_sync = raster_prev then
+        raster_r <= raster_sync;
+      end if;
+    end if;
+  end process p_raster_sync;
 
   -- -----------------------------------------------------------------------
   -- UART RX (8N1, oversampled at CLK_DIV = CLK_HZ / BAUD)

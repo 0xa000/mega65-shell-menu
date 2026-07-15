@@ -48,6 +48,17 @@ entity char_gen is
     scrn_addr_o  : out std_logic_vector(9 downto 0);   -- word address 0..999
     scrn_rdata_i : in  std_logic_vector(31 downto 0);  -- 32-bit word from RAM
 
+    -- CPU-visible video registers (register file lives in picosoc_top on
+    -- sys_clk; CDC for the colour inputs is done here, CDC for raster_o is
+    -- done on the sys_clk side).
+    -- raster_o: current raster line, 0 .. V_TOTAL-1 (749 for 720p).  Counts
+    -- straight through blanking, VIC-style: >= 720 means vertical blanking.
+    raster_o       : out std_logic_vector(9 downto 0);
+    -- Palette indices (palette TBD; synchronized but not consumed yet).
+    bg_color_i     : in  std_logic_vector(7 downto 0);
+    border_color_i : in  std_logic_vector(7 downto 0);
+    text_color_i   : in  std_logic_vector(7 downto 0);
+
     -- Pixel data and delayed timing → pixel_gen TMDS encoders.
     -- de/hsync/vsync must be delayed by the same number of cycles
     -- as the pixel data path (see threading rule above).
@@ -83,7 +94,35 @@ architecture rtl of char_gen is
   signal stage2_hsync  : std_logic := '0';
   signal stage2_vsync  : std_logic := '0';
 
+  -- Colour registers synchronized into the hdmi_clk domain.  Quasi-static
+  -- (the CPU writes them rarely), so a 2-FF-per-bit synchronizer is enough;
+  -- a torn value can only be displayed briefly during the write itself.
+  -- Not consumed yet — pixel colours below stay hardcoded until the palette
+  -- exists — so synthesis trims all of this for now.
+  signal bg_color_meta,     bg_color     : std_logic_vector(7 downto 0) := (others => '0');
+  signal border_color_meta, border_color : std_logic_vector(7 downto 0) := (others => '0');
+  signal text_color_meta,   text_color   : std_logic_vector(7 downto 0) := (others => '0');
+  attribute async_reg : string;
+  attribute async_reg of bg_color_meta, bg_color, border_color_meta,
+    border_color, text_color_meta, text_color : signal is "true";
+
 begin
+
+  -- Raster line readback: vcount_i is the registered video_timing counter,
+  -- safe to cross domains from (no combinatorial logic on the path).
+  raster_o <= vcount_i;
+
+  p_color_sync : process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      bg_color_meta     <= bg_color_i;
+      bg_color          <= bg_color_meta;
+      border_color_meta <= border_color_i;
+      border_color      <= border_color_meta;
+      text_color_meta   <= text_color_i;
+      text_color        <= text_color_meta;
+    end if;
+  end process p_color_sync;
 
   char_row   <= resize(shift_right(unsigned(vcount_i) - 160, 3), 6);
   char_col   <= resize(shift_right(unsigned(hcount_i) - 320, 3), 7);
