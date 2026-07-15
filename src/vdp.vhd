@@ -45,7 +45,7 @@ entity vdp is
     -- Screen RAM interface (80×25 cell buffer, 4 chars per 32-bit word).
     -- Drive scrn_addr_o every cycle; scrn_rdata_i is valid 1 cycle later
     -- (registered inside screen_ram).  See pipeline notes at top of file.
-    scrn_addr_o  : out std_logic_vector(7 downto 0);   -- word address 0..999
+    scrn_addr_o  : out std_logic_vector(7 downto 0);   -- word address 0..249
     scrn_rdata_i : in  std_logic_vector(31 downto 0);  -- 32-bit word from RAM
 
     -- CPU-visible video registers (register file lives in picosoc_top on
