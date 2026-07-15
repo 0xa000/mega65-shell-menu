@@ -4,6 +4,8 @@
 --   0x0000_0000 – 0x0000_FFFF  64 KB BRAM  (instructions + data, 16 K words)
 --   0x8000_0000                LED register [1:0]  write = drive LEDs
 --   0x8000_0004                GPIO input   [0]    button
+--   0x8000_0080..0x8000_0090   C64 keyboard (kbd_ctrl: typing queue, modifier
+--                              state, raw matrix window — see kbd_ctrl.vhd)
 --   0x8000_0100                SD_CTRL  read={sdhc,err,busy}, write 1=read 2=reinit
 --   0x8000_0104                SD_ADDR  sector address (32-bit)
 --   0x8000_0200..0x8000_03FC   SD sector buffer (128 × 32-bit, little-endian)
@@ -48,6 +50,12 @@ entity picosoc_top is
     uart_rx_i : in  std_logic;   -- connected even when UART_BOOT=false (harmless)
     button    : in  std_logic;
     leds      : out std_logic_vector(1 downto 0);
+
+    -- C64 keyboard on J12 (0x8000_0080; scanner + typing queue in kbd_ctrl)
+    kb_porta_col_n_o  : out std_logic_vector(7 downto 0);
+    kb_portb_row_n_i  : in  std_logic_vector(7 downto 0);
+    kb_portb_charge_o : out std_logic;
+    kb_restore_n_i    : in  std_logic;
     -- SPI SD card (connect to board or tie off: sd_miso_i='1', others=open)
     sd_cs_n_o : out std_logic;
     sd_clk_o  : out std_logic;
@@ -141,6 +149,7 @@ architecture rtl of picosoc_top is
 
   signal sel_ram      : std_logic;
   signal sel_gpio     : std_logic;
+  signal sel_kbd      : std_logic;
   signal sel_sd       : std_logic;
   signal sel_scrn     : std_logic;
   signal sel_qspi     : std_logic;
@@ -160,6 +169,10 @@ architecture rtl of picosoc_top is
   -- QSPI controller bus signals
   signal qspi_bus_ready : std_logic := '0';
   signal qspi_bus_rdata : std_logic_vector(31 downto 0) := (others => '0');
+
+  -- keyboard controller bus signals
+  signal kbd_bus_ready : std_logic := '0';
+  signal kbd_bus_rdata : std_logic_vector(31 downto 0) := (others => '0');
 
   -- Video registers (0x8006_0000)
   signal bg_color_r     : std_logic_vector(7 downto 0) := (others => '0');
@@ -246,11 +259,12 @@ begin
       mem_rdata => cpu_mem_rdata
     );
 
-  cpu_mem_ready <= mem_ready_r or sd_bus_ready or qspi_bus_ready;
+  cpu_mem_ready <= mem_ready_r or sd_bus_ready or qspi_bus_ready or kbd_bus_ready;
   cpu_mem_rdata <= bram_rdout        when sel_ram_d     = '1'
                    else scrn_rdata_i  when sel_scrn_d   = '1'
                    else sd_bus_rdata  when sd_bus_ready  = '1'
                    else qspi_bus_rdata when qspi_bus_ready = '1'
+                   else kbd_bus_rdata when kbd_bus_ready = '1'
                    else gpio_rdata_r;
   leds          <= leds_r;
 
@@ -264,7 +278,8 @@ begin
   -- -----------------------------------------------------------------------
   -- Address decode
   --   RAM:   addr[31:16] = 0x0000
-  --   GPIO:  addr[31]='1', addr[18:17]="00", addr[9:8]="00"  → 0x8000_0000..0x8000_00FF
+  --   GPIO:  addr[31]='1', addr[18:17]="00", addr[9:7]="000" → 0x8000_0000..0x8000_007F
+  --   KBD:   addr[31]='1', addr[18:17]="00", addr[9:7]="001" → 0x8000_0080..0x8000_00FF
   --   SD:    addr[31]='1', addr[18:17]="00", addr[9:8]/="00" → 0x8000_0100..0x8000_03FF
   --   SCRN:  addr[31]='1', addr[18:17]="01"                  → 0x8002_0000..
   --   QSPI:  addr[31]='1', addr[18:17]="10"                  → 0x8004_0000..
@@ -273,7 +288,12 @@ begin
   sel_ram  <= '1' when cpu_mem_addr(31 downto 16) = x"0000" else '0';
   sel_gpio <= '1' when cpu_mem_addr(31) = '1'
                    and cpu_mem_addr(18 downto 17) = "00"
-                   and cpu_mem_addr(9 downto 8) = "00" else '0';
+                   and cpu_mem_addr(9 downto 8) = "00"
+                   and cpu_mem_addr(7) = '0' else '0';
+  sel_kbd  <= '1' when cpu_mem_addr(31) = '1'
+                   and cpu_mem_addr(18 downto 17) = "00"
+                   and cpu_mem_addr(9 downto 8) = "00"
+                   and cpu_mem_addr(7) = '1' else '0';
   sel_sd   <= '1' when cpu_mem_addr(31) = '1'
                    and cpu_mem_addr(18 downto 17) = "00"
                    and cpu_mem_addr(9 downto 8) /= "00" else '0';
@@ -583,6 +603,29 @@ begin
       sd_clk    => sd_clk_o,
       sd_mosi   => sd_mosi_o,
       sd_miso   => sd_miso_i
+    );
+
+  -- -----------------------------------------------------------------------
+  -- C64 keyboard controller (0x8000_0080)
+  -- -----------------------------------------------------------------------
+  i_kbd : entity work.kbd_ctrl
+    generic map (
+      CLK_HZ => CLK_HZ
+    )
+    port map (
+      clk       => clk,
+      resetn    => resetn,
+      sel       => sel_kbd,
+      bus_valid => cpu_mem_valid,
+      bus_addr  => cpu_mem_addr(4 downto 2),
+      bus_wdata => cpu_mem_wdata,
+      bus_wstrb => cpu_mem_wstrb,
+      bus_rdata => kbd_bus_rdata,
+      bus_ready => kbd_bus_ready,
+      kb_porta_col_n_o  => kb_porta_col_n_o,
+      kb_portb_row_n_i  => kb_portb_row_n_i,
+      kb_portb_charge_o => kb_portb_charge_o,
+      kb_restore_n_i    => kb_restore_n_i
     );
 
   -- -----------------------------------------------------------------------

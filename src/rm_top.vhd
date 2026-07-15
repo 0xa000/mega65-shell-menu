@@ -9,6 +9,7 @@
 --   0x0000_0000 – 0x0000_FFFF  64 KB BRAM (instructions + data)
 --   0x8000_0000                LED register (bit 0 = power_led, bit 1 = drive_led)
 --   0x8000_0004                GPIO input   (bit 0 = kb_restore_n_i, active low)
+--   0x8000_0080..0x8000_0090   C64 keyboard on J12 (kbd_ctrl.vhd)
 --
 -- UART_BOOT => true: CPU held in reset until firmware uploaded via 'make upload'.
 -- Video: pixel_gen outputs solid white; wire hcount_o/vcount_o/de_o to your
@@ -136,6 +137,10 @@ begin
       uart_rx_i    => uart_rx_i,
       button       => kb_restore_n_i,
       leds         => soc_leds,
+      kb_porta_col_n_o  => kb_porta_col_n_o,
+      kb_portb_row_n_i  => kb_portb_row_n_i,
+      kb_portb_charge_o => kb_portb_charge_o,
+      kb_restore_n_i    => kb_restore_n_i,
       sd_cs_n_o    => sd_reset_o,
       sd_clk_o     => sd_clk_o,
       sd_mosi_o    => sd_mosi_o,
@@ -212,9 +217,7 @@ begin
 
    -- Safe tie-offs for everything not driven by the SoC
    uart_tx_o        <= '1';
-   kb_porta_col_n_o <= (others => '1');
-   kb_portb_charge_o <= '0';
-   -- sd_reset_o / sd_clk_o / sd_mosi_o driven by i_soc above
+   -- kb_* / sd_* driven by i_soc above
    mem_write_o      <= '0';
    mem_read_o       <= '0';
    mem_address_o    <= (others => '0');
