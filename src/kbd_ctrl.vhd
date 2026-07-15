@@ -12,8 +12,10 @@
 --   0x088  KBD_MOD_LIVE  read : current (debounced) modifier state (read-only)
 --   0x08C  KBD_COL       r/w  : matrix column select, 0..8
 --   0x090  KBD_ROWS      read : rows of the selected column, bit N = row N,
---                               '1' = key pressed.  The C64 keyboard has no
---                               column 8, so column 8 always reads 0.
+--                               active low: '0' = key pressed (C64/CIA
+--                               convention; note the modifier registers are
+--                               active high).  The C64 keyboard has no
+--                               column 8, so column 8 always reads 0xFF.
 --
 -- Modifier bits (KBD_MOD and KBD_MOD_LIVE):
 --   bit 4 = ALT   (synthesized: left AND right shift — C64 has no ALT key)
@@ -33,7 +35,7 @@
 --     otherwise completing the both-shifts ALT chord would type the ALT
 --     table's right-shift entry (0xDD).
 --   * RESTORE sits at the C65 HELP position (column 8 row 3) and types HELP
---     (0x1F); the KBD_COL/KBD_ROWS raw window still reads column 8 as 0.
+--     (0x1F); the KBD_COL/KBD_ROWS raw window still reads column 8 as empty.
 --
 -- Debounce: the matrix is sampled at SCAN_HZ (1 kHz); a key's debounced state
 -- only updates when two consecutive samples agree, so a press needs ~2 ms of
@@ -315,9 +317,10 @@ begin
             when "100" =>                                -- KBD_ROWS
               if col_sel <= 7 then
                 bus_rdata_r <= (31 downto 8 => '0')
-                               & not deb(to_integer(col_sel));
+                               & deb(to_integer(col_sel));
               else
-                bus_rdata_r <= (others => '0');          -- no column 8 keys
+                bus_rdata_r <= (31 downto 8 => '0')
+                               & x"FF";                  -- no column 8 keys
               end if;
             when others =>
               bus_rdata_r <= (others => '0');

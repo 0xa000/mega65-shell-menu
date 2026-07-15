@@ -9,7 +9,11 @@
  *   0x8000_0088  KBD_MOD_LIVE  read : current (debounced) modifier state
  *   0x8000_008C  KBD_COL       r/w  : matrix column select, 0..8
  *   0x8000_0090  KBD_ROWS      read : rows of selected column, bit N = row N,
- *                                     1 = pressed (column 8 always reads 0)
+ *                                     active low: 0 = pressed, C64/CIA style
+ *                                     (column 8 always reads 0xFF — no keys)
+ *
+ * Note the asymmetry: KBD_ROWS is active low, the modifier registers are
+ * active high (bit set = modifier held).
  *
  * ASCII values follow the MEGA65 keyboard spec (matrix_to_ascii tables):
  * e.g. RETURN = 0x0D, cursor down/up/right/left = 0x11/0x91/0x1D/0x9D,
@@ -52,7 +56,7 @@ static inline int kbd_getkey(unsigned *mod)
 /* Current (debounced) modifier state, independent of the queue. */
 static inline unsigned kbd_mods(void) { return KBD_MOD_LIVE; }
 
-/* Raw matrix window: current rows of column 0..8, 1 = key pressed. */
+/* Raw matrix window: current rows of column 0..8, 0 = key pressed. */
 static inline unsigned kbd_rows(unsigned col)
 {
     KBD_COL = col;
