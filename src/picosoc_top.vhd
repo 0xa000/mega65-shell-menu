@@ -68,7 +68,7 @@ entity picosoc_top is
     -- Reads have 1-cycle latency (same timing as BRAM); scrn_rdata_i is the
     -- registered output of screen_ram Port A.
     scrn_we_o    : out std_logic_vector(3 downto 0);
-    scrn_addr_o  : out std_logic_vector(9 downto 0);  -- word address 0..999
+    scrn_addr_o  : out std_logic_vector(7 downto 0);  -- word address 0..249
     scrn_wdata_o : out std_logic_vector(31 downto 0);
     scrn_rdata_i : in  std_logic_vector(31 downto 0);
 
@@ -272,7 +272,7 @@ begin
   -- (cpu_mem_valid='1' and mem_ready_r='0' is the first and only active cycle).
   scrn_we_o    <= cpu_mem_wstrb when (cpu_mem_valid = '1' and mem_ready_r = '0'
                                       and sel_scrn = '1') else (others => '0');
-  scrn_addr_o  <= cpu_mem_addr(11 downto 2);
+  scrn_addr_o  <= cpu_mem_addr(9 downto 2);
   scrn_wdata_o <= cpu_mem_wdata;
 
   -- -----------------------------------------------------------------------

@@ -45,7 +45,7 @@ entity vdp is
     -- Screen RAM interface (80×25 cell buffer, 4 chars per 32-bit word).
     -- Drive scrn_addr_o every cycle; scrn_rdata_i is valid 1 cycle later
     -- (registered inside screen_ram).  See pipeline notes at top of file.
-    scrn_addr_o  : out std_logic_vector(9 downto 0);   -- word address 0..999
+    scrn_addr_o  : out std_logic_vector(7 downto 0);   -- word address 0..999
     scrn_rdata_i : in  std_logic_vector(31 downto 0);  -- 32-bit word from RAM
 
     -- CPU-visible video registers (register file lives in picosoc_top on
@@ -73,23 +73,44 @@ end entity vdp;
 
 architecture rtl of vdp is
 
-  signal char_row   : unsigned(5 downto 0) := (others => '0');   -- 0 .. 49
-  signal char_col   : unsigned(6 downto 0) := (others => '0');   -- 0 .. 79
-  signal scrn_index : unsigned(11 downto 0) := (others => '0');  -- 0 .. 3999
+  type palette_t is array (0 to 15, 0 to 2) of std_logic_vector(7 downto 0);
+
+  constant palette : palette_t := (
+    0  => (0 => x"00", 1 => x"00", 2 => x"00"),
+    1  => (0 => x"FF", 1 => x"FF", 2 => x"FF"),
+    2  => (0 => x"68", 1 => x"37", 2 => x"2B"),
+    3  => (0 => x"70", 1 => x"A4", 2 => x"B2"),
+    4  => (0 => x"6F", 1 => x"3D", 2 => x"86"),
+    5  => (0 => x"58", 1 => x"8D", 2 => x"43"),
+    6  => (0 => x"35", 1 => x"28", 2 => x"79"),
+    7  => (0 => x"B8", 1 => x"C7", 2 => x"6F"),
+    8  => (0 => x"6F", 1 => x"4F", 2 => x"25"),
+    9  => (0 => x"43", 1 => x"39", 2 => x"00"),
+    10 => (0 => x"9A", 1 => x"67", 2 => x"59"),
+    11 => (0 => x"44", 1 => x"44", 2 => x"44"),
+    12 => (0 => x"6C", 1 => x"6C", 2 => x"6C"),
+    13 => (0 => x"9A", 1 => x"D2", 2 => x"84"),
+    14 => (0 => x"6C", 1 => x"5E", 2 => x"B5"),
+    15 => (0 => x"95", 1 => x"95", 2 => x"95")
+  );
+
+  signal char_row   : unsigned(4 downto 0) := (others => '0');   -- 0 .. 24
+  signal char_col   : unsigned(5 downto 0) := (others => '0');   -- 0 .. 39
+  signal scrn_index : unsigned(9 downto 0) := (others => '0');   -- 0 .. 999
 
   signal stage1_glyph_addr : std_logic_vector(7 downto 0) := (others => '0');
   signal stage2_glyph : std_logic_vector(63 downto 0) := (others => '0');
 
-  signal stage1_scrn_index : unsigned(11 downto 0) := (others => '0');
+  signal stage1_scrn_index : unsigned(9 downto 0) := (others => '0');
 
-  signal stage1_hcount : std_logic_vector(10 downto 0) := (others => '0');
-  signal stage1_vcount : std_logic_vector( 9 downto 0) := (others => '0');
+  signal stage1_hcount : unsigned(10 downto 0) := (others => '0');
+  signal stage1_vcount : unsigned( 9 downto 0) := (others => '0');
   signal stage1_de     : std_logic := '0';
   signal stage1_hsync  : std_logic := '0';
   signal stage1_vsync  : std_logic := '0';
 
-  signal stage2_hcount : std_logic_vector(10 downto 0) := (others => '0');
-  signal stage2_vcount : std_logic_vector( 9 downto 0) := (others => '0');
+  signal stage2_hcount : unsigned(10 downto 0) := (others => '0');
+  signal stage2_vcount : unsigned( 9 downto 0) := (others => '0');
   signal stage2_de     : std_logic := '0';
   signal stage2_hsync  : std_logic := '0';
   signal stage2_vsync  : std_logic := '0';
@@ -124,11 +145,11 @@ begin
     end if;
   end process p_color_sync;
 
-  char_row   <= resize(shift_right(unsigned(vcount_i) - 160, 3), 6);
-  char_col   <= resize(shift_right(unsigned(hcount_i) - 320, 3), 7);
-  scrn_index <= resize(char_row * to_unsigned(80, 7), 12) + char_col;
+  char_row   <= resize(shift_right(unsigned(vcount_i) - 160, 4), 5);
+  char_col   <= resize(shift_right(unsigned(hcount_i) - 320, 4), 6);
+  scrn_index <= resize(char_row * to_unsigned(40, 6), 10) + char_col;
 
-  scrn_addr_o <= std_logic_vector(scrn_index(11 downto 2));
+  scrn_addr_o <= std_logic_vector(scrn_index(9 downto 2));
 
   process (stage1_scrn_index, scrn_rdata_i)
   begin
@@ -154,6 +175,8 @@ begin
   );
 
   process (clk_i)
+    variable video_x : unsigned(10 downto 0);
+    variable video_y : unsigned(9 downto 0);
   begin
     if rising_edge(clk_i) then
 
@@ -166,14 +189,31 @@ begin
       rgb_b_o <= x"00";
 
       if stage2_de = '1' then
-        if unsigned(stage2_vcount) >= 160 and unsigned(stage2_vcount) < 560 and
-           unsigned(stage2_hcount) >= 320 and unsigned(stage2_hcount) < 960 then
-          if stage2_glyph(to_integer(unsigned(stage2_vcount(2 downto 0) & not stage2_hcount(2 downto 0)))) = '1' then
-            rgb_r_o <= x"55";
-            rgb_g_o <= x"ff";
-            rgb_b_o <= x"ff";
+        if (stage2_vcount >= 160 and stage2_vcount < 560 and
+           stage2_hcount >= 320 and stage2_hcount < 960) then
+
+          video_x := unsigned(stage2_hcount) - 320;
+          video_y := unsigned(stage2_vcount) - 160;
+
+          if stage2_glyph(to_integer(video_y(3 downto 1) & not video_x(3 downto 1))) = '1' then
+            rgb_r_o <= palette(to_integer(unsigned(text_color)), 0);
+            rgb_g_o <= palette(to_integer(unsigned(text_color)), 1);
+            rgb_b_o <= palette(to_integer(unsigned(text_color)), 2);
+          else
+            rgb_r_o <= palette(to_integer(unsigned(bg_color)), 0);
+            rgb_g_o <= palette(to_integer(unsigned(bg_color)), 1);
+            rgb_b_o <= palette(to_integer(unsigned(bg_color)), 2);
           end if;
+
+        elsif (stage2_vcount >= 88 and stage2_vcount < 632 and
+               stage2_hcount >= 256 and stage2_hcount < 1024) then
+
+            rgb_r_o <= palette(to_integer(unsigned(border_color)), 0);
+            rgb_g_o <= palette(to_integer(unsigned(border_color)), 1);
+            rgb_b_o <= palette(to_integer(unsigned(border_color)), 2);
+
         end if;
+
       end if;
     end if;
   end process;
@@ -183,8 +223,8 @@ begin
     if rising_edge(clk_i) then
       stage1_scrn_index <= scrn_index;
 
-      stage1_hcount <= hcount_i;
-      stage1_vcount <= vcount_i;
+      stage1_hcount <= unsigned(hcount_i);
+      stage1_vcount <= unsigned(vcount_i);
       stage1_de     <= de_i;
       stage1_hsync  <= hsync_i;
       stage1_vsync  <= vsync_i;

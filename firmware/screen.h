@@ -2,7 +2,7 @@
 #define SCREEN_H
 
 /*
- * 80×25 character screen RAM at 0x8002_0000.
+ * 40×25 character screen RAM at 0x8002_0000.
  *
  * Each cell is one byte (ASCII / chargen ROM index).
  * The chargen ROM is ASCII-compatible for printable characters (0x20..0x7E).
@@ -15,8 +15,8 @@
  * Word stores (sw) write 4 consecutive cells at once.
  */
 
-#define SCRN_COLS  80
-#define SCRN_ROWS  50
+#define SCRN_COLS  40
+#define SCRN_ROWS  25
 #define SCRN_BASE  ((volatile unsigned char *)0x80020000u)
 
 /*

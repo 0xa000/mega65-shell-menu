@@ -111,14 +111,14 @@ architecture synthesis of rm_top is
    signal cg_rgb_b  : std_logic_vector(7 downto 0);
    -- SoC → screen_ram Port A (sys_clk domain)
    signal scrn_we    : std_logic_vector(3 downto 0);
-   signal scrn_addr  : std_logic_vector(9 downto 0);
+   signal scrn_addr  : std_logic_vector(7 downto 0);
    signal scrn_wdata : std_logic_vector(31 downto 0);
    -- screen_ram Port A → picosoc_top read data (sys_clk domain)
    signal scrn_rdata_a : std_logic_vector(31 downto 0);
    -- screen_ram Port B → vdp (hdmi_clk domain)
    signal scrn_rdata_b : std_logic_vector(31 downto 0);
    -- vdp → screen_ram Port B address
-   signal scrn_vaddr : std_logic_vector(9 downto 0);
+   signal scrn_vaddr : std_logic_vector(7 downto 0);
    -- video registers: SoC ↔ vdp (each side does its own CDC)
    signal cg_raster        : std_logic_vector(9 downto 0);
    signal vid_bg_color     : std_logic_vector(7 downto 0);

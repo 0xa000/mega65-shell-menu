@@ -1,11 +1,11 @@
--- screen_ram.vhd — 80×25 character screen RAM (true dual-port BRAM).
+-- screen_ram.vhd — 40×25 character screen RAM (true dual-port BRAM).
 --
--- Port A: CPU write (sys_clk, 512 words × 32-bit with byte enables).
--- Port B: Video read (hdmi_clk, 512 words × 32-bit, 1-cycle latency).
+-- Port A: CPU write (sys_clk, 256 words × 32-bit with byte enables).
+-- Port B: Video read (hdmi_clk, 256 words × 32-bit, 1-cycle latency).
 --
 -- Layout: 4 chars per 32-bit word (byte lane 0 = leftmost of the group).
--- 4000 cells total (80 cols × 50 rows); word addresses 0..999 are valid.
--- Words 1000..1023 are padding (unused, read as 0x00000000 after power-up).
+-- 1000 cells total (40 cols × 25 rows); word addresses 0..249 are valid.
+-- Words 250..255 are padding (unused, read as 0x00000000 after power-up).
 --
 -- Vivado infers this as a RAMB36 TDP block RAM.
 
@@ -18,19 +18,19 @@ entity screen_ram is
     -- Port A: CPU read/write (sys_clk domain)
     clk_a   : in  std_logic;
     we_a    : in  std_logic_vector(3 downto 0);  -- byte enables (from wstrb)
-    addr_a  : in  std_logic_vector(9 downto 0);  -- word address 0..1023
+    addr_a  : in  std_logic_vector(7 downto 0);  -- word address 0..255
     wdata_a : in  std_logic_vector(31 downto 0);
     rdata_a : out std_logic_vector(31 downto 0);  -- 1-cycle registered latency
 
     -- Port B: video read (hdmi_clk domain), 1-cycle registered latency
     clk_b   : in  std_logic;
-    addr_b  : in  std_logic_vector(9 downto 0);  -- word address 0..1023
+    addr_b  : in  std_logic_vector(7 downto 0);  -- word address 0..255
     rdata_b : out std_logic_vector(31 downto 0)
   );
 end entity screen_ram;
 
 architecture rtl of screen_ram is
-  type screen_t is array (0 to 1023) of std_logic_vector(31 downto 0);
+  type screen_t is array (0 to 255) of std_logic_vector(31 downto 0);
   signal mem : screen_t := (others => (others => '0'));
   attribute ram_style       : string;
   attribute ram_style of mem: signal is "block";
