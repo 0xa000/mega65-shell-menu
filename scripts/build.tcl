@@ -68,9 +68,13 @@ if { $stage == "rm_synth" } {
 
 # ---------------------------------------------------------------------------
 # impl: implement against the locked M2M Wukong static design.
-# No additional XDC needed — the pblock and static timing constraints are
-# already baked into static_locked.dcp; the PicoRV32 RM has no CDC crossings
-# that need RM-specific waivers.
+# The pblock and static timing constraints are already baked into
+# static_locked.dcp.  RM-internal CDC synchronizers (ASYNC_REG 2-FF chains)
+# need datapath-only exceptions, applied in-memory below: hdmi_clk and
+# sys_clk_100 are unrelated, so their worst-case alignment leaves a ~34 ps
+# inter-clock requirement that is impossible to meet and, worse, distorts
+# the router's effort on legitimate paths.  The synchronizers tolerate any
+# skew by design (stability filter / quasi-static data).
 # ---------------------------------------------------------------------------
 if { $stage == "impl" } {
    if { ![file exists $static_locked] } {
@@ -80,6 +84,18 @@ if { $stage == "impl" } {
    }
    open_checkpoint $static_locked
    read_checkpoint -cell RM "$build_dir/rm_picorv32_synth.dcp"
+
+   # raster line, hdmi_clk → sys_clk (picosoc_top raster_meta)
+   set_max_delay -datapath_only 10.000 \
+      -from [get_clocks hdmi_clk] \
+      -to   [get_cells {RM/i_soc/raster_meta_reg[*]}]
+   # colour registers, sys_clk → hdmi_clk (vdp *_color_meta; may be partly
+   # trimmed while the palette is unimplemented, hence the guard)
+   set color_meta [get_cells -quiet {RM/i_vdp/*_color_meta_reg[*]}]
+   if { [llength $color_meta] > 0 } {
+      set_max_delay -datapath_only 13.468 \
+         -from [get_clocks sys_clk_100] -to $color_meta
+   }
 
    opt_design
    place_design
