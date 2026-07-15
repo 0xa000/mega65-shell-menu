@@ -9,6 +9,7 @@
 #include "mhexes.h"
 // #include "mhx_bin2scr.h"
 
+#include "kbd.h"
 // #include "screen.h"
 
 #define POKE(X, Y) (*(volatile unsigned char *)(uintptr_t)(X)) = Y
@@ -19,7 +20,7 @@ uintptr_t mhx_saddr = mhx_base_scr, mhx_caddr = 0; // mhx_base_col;
 int8_t mhx_posx = 0, mhx_posy = 0;
 uint8_t mhx_curattr = 0, mhx_border = 0, mhx_back = 0;
 
-// mhx_keycode_t mhx_lastkey;
+mhx_keycode_t mhx_lastkey;
 
 char mhx_buffer[33];
 
@@ -449,62 +450,61 @@ void mhx_putch_offset(int8_t offset, uint8_t screencode, uint8_t attr)
     mhx_advance_cursor(1);
 }
 
-// void mhx_clear_keybuffer(void)
-// {
-//   while (PEEK(0xD610))
-//     POKE(0xD610, 0);
-// }
+void mhx_clear_keybuffer(void)
+{
+  while (KBD_ASCII)
+    KBD_ASCII = 1;
+}
 
-// void mhx_until_keys_released(void)
-// {
-//   uint8_t i, r;
+void mhx_until_keys_released(void)
+{
+  uint8_t i, r;
 
-//   // check keyboard matrix if really all keys are released
-//   do {
-//     i = 0xff;
-//     for (r = 0; r < 10; r++) {
-//       POKE(0xD614, r);
-//       i &= PEEK(0xD613);
-//     }
-//   } while (i != 0xff);
-// }
+  // check keyboard matrix if really all keys are released
+  do {
+    i = 0xff;
+    for (r = 0; r < 9; r++) {
+      i &= kbd_rows(r);
+    }
+  } while (i != 0xff);
+}
 
-// mhx_keycode_t mhx_getkeycode(uint8_t peekonly)
-// {
-//   do {
-//     mhx_lastkey.code.key = PEEK(0xD610);
-//     mhx_lastkey.code.mod = PEEK(0xD611);
-//   } while (!mhx_lastkey.code.key && !peekonly);
+mhx_keycode_t mhx_getkeycode(uint8_t peekonly)
+{
+  do {
+    mhx_lastkey.code.key = KBD_ASCII;
+    mhx_lastkey.code.mod = KBD_MOD;
+  } while (!mhx_lastkey.code.key && !peekonly);
 
-//   if (mhx_lastkey.code.key)
-//     POKE(0xD610, 0);
+  if (mhx_lastkey.code.key)
+    KBD_ASCII = 1;
 
-//   return mhx_lastkey;
-// }
+  return mhx_lastkey;
+}
 
-// mhx_keycode_t mhx_press_any_key(uint8_t flags, uint8_t attr)
-// {
-//   if (!(flags & MHX_AK_NOMESSAGE)) {
-//     if (!(attr & MHX_A_NOCOLOR))
-//       mhx_setattr(attr);
-//     mhx_writef("Press any key to continue.\n");
-//   }
+mhx_keycode_t mhx_press_any_key(uint8_t flags, uint8_t attr)
+{
+  if (!(flags & MHX_AK_NOMESSAGE)) {
+    if (!(attr & MHX_A_NOCOLOR))
+      mhx_setattr(attr);
+    mhx_writef("Press any key to continue.\n");
+  }
 
-//   if (!(flags & MHX_AK_NOCLEAR))
-//     mhx_clear_keybuffer();
-//   do {
-//     mhx_lastkey.code.mod = PEEK(0xD611);
-//     if ((mhx_lastkey.code.key = PEEK(0xD610)))
-//       POKE(0xD610, 0);
-//     if (flags & MHX_AK_ATTENTION) // attention lets the border flash
-//       POKE(0xD020, (PEEK(0xD020) + 1) & 0xf);
-//   } while (mhx_lastkey.code.key == 0 || ((flags & MHX_AK_IGNORETAB) && mhx_lastkey.code.key == 0x09));
+  if (!(flags & MHX_AK_NOCLEAR))
+    mhx_clear_keybuffer();
+  do {
+    mhx_lastkey.code.mod = KBD_MOD;
+    if ((mhx_lastkey.code.key = KBD_ASCII))
+      KBD_ASCII = 0;
+    // if (flags & MHX_AK_ATTENTION) // attention lets the border flash
+    //   POKE(0xD020, (PEEK(0xD020) + 1) & 0xf);
+  } while (mhx_lastkey.code.key == 0 || ((flags & MHX_AK_IGNORETAB) && mhx_lastkey.code.key == 0x09));
 
-//   if (flags & MHX_AK_ATTENTION)
-//     POKE(0xD020, mhx_border);
+  // if (flags & MHX_AK_ATTENTION)
+  //   POKE(0xD020, mhx_border);
 
-//   return mhx_lastkey;
-// }
+  return mhx_lastkey;
+}
 
 // uint8_t mhx_check_input(char *match, uint8_t flags, uint8_t attr)
 // {

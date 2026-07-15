@@ -440,40 +440,40 @@ void mhx_putch_offset(int8_t offset, uint8_t screencode, uint8_t attr);
  */
 #define mhx_write_xy(ux, uy, text, attr) mhx_set_xy(ux, uy); mhx_write(text, attr)
 
-// /*
-//  * mhx_clear_keybuffer()
-//  *
-//  * Clears the keyboard buffer.
-//  *
-//  */
-// void mhx_clear_keybuffer(void);
+/*
+ * mhx_clear_keybuffer()
+ *
+ * Clears the keyboard buffer.
+ *
+ */
+void mhx_clear_keybuffer(void);
 
-// /*
-//  * mhx_until_keys_released()
-//  *
-//  * Waits until all keys have been released.
-//  * Note: certain keys are not in the key matrix, those are *not* checked!
-//  *
-//  */
-// void mhx_until_keys_released(void);
+/*
+ * mhx_until_keys_released()
+ *
+ * Waits until all keys have been released.
+ * Note: certain keys are not in the key matrix, those are *not* checked!
+ *
+ */
+void mhx_until_keys_released(void);
 
-// /*
-//  * mhx_keycode_t mhx_getkeycode(peekonly)
-//  *
-//  * parameters:
-//  *   peekonly: if true, don't wait for a character
-//  *
-//  * returns:
-//  *   mhx_keycode_t: struct containing ASCII code and
-//  *                  modifier bits
-//  *
-//  * gets the next keycode and modifier from the ASCII
-//  * keyboard buffer. This will wait until a key is
-//  * pressed, unless peekonly is true, in which case
-//  * it will return immdiatley with 0.
-//  *
-//  */
-// mhx_keycode_t mhx_getkeycode(uint8_t peekonly);
+/*
+ * mhx_keycode_t mhx_getkeycode(peekonly)
+ *
+ * parameters:
+ *   peekonly: if true, don't wait for a character
+ *
+ * returns:
+ *   mhx_keycode_t: struct containing ASCII code and
+ *                  modifier bits
+ *
+ * gets the next keycode and modifier from the ASCII
+ * keyboard buffer. This will wait until a key is
+ * pressed, unless peekonly is true, in which case
+ * it will return immdiatley with 0.
+ *
+ */
+mhx_keycode_t mhx_getkeycode(uint8_t peekonly);
 
 // #define MHX_GK_WAIT 0
 // #define MHX_GK_PEEK 1
@@ -501,23 +501,23 @@ void mhx_putch_offset(int8_t offset, uint8_t screencode, uint8_t attr);
 //  */
 // uint8_t mhx_check_input(char *match, uint8_t flags, uint8_t attr);
 
-// /*
-//  * mhx_keycode_t mhx_press_any_key(flags, attr)
-//  *
-//  * parameters:
-//  *   flags: modify function behaviour (MHX_AK_*)
-//  *   attr: colorram attribute for "Press any key" message
-//  *
-//  * returns:
-//  *   mhx_keycode_t: struct containing ASCII code and
-//  *                  modifier bits
-//  *
-//  * waits for a keypress. Optionally writes
-//  * "Press any key to continue\n" to the screen (flag).
-//  * Returns the pressed keycode.
-//  *
-//  */
-// mhx_keycode_t mhx_press_any_key(uint8_t flags, uint8_t attr);
+/*
+ * mhx_keycode_t mhx_press_any_key(flags, attr)
+ *
+ * parameters:
+ *   flags: modify function behaviour (MHX_AK_*)
+ *   attr: colorram attribute for "Press any key" message
+ *
+ * returns:
+ *   mhx_keycode_t: struct containing ASCII code and
+ *                  modifier bits
+ *
+ * waits for a keypress. Optionally writes
+ * "Press any key to continue\n" to the screen (flag).
+ * Returns the pressed keycode.
+ *
+ */
+mhx_keycode_t mhx_press_any_key(uint8_t flags, uint8_t attr);
 
 // /*
 //  * mhx_screen_display(screen)
