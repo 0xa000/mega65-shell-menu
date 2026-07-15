@@ -61,8 +61,15 @@ entity char_gen is
 end entity char_gen;
 
 architecture rtl of char_gen is
-  signal glyph_addr : std_logic_vector(7 downto 0) := x"00";
-  signal stage1_glyph : std_logic_vector(63 downto 0) := (others => '0');
+
+  signal char_row   : unsigned(5 downto 0) := (others => '0');   -- 0 .. 49
+  signal char_col   : unsigned(6 downto 0) := (others => '0');   -- 0 .. 79
+  signal scrn_index : unsigned(11 downto 0) := (others => '0');  -- 0 .. 3999
+
+  signal stage1_glyph_addr : std_logic_vector(7 downto 0) := (others => '0');
+  signal stage2_glyph : std_logic_vector(63 downto 0) := (others => '0');
+
+  signal stage1_scrn_index : unsigned(11 downto 0) := (others => '0');
 
   signal stage1_hcount : std_logic_vector(10 downto 0) := (others => '0');
   signal stage1_vcount : std_logic_vector( 9 downto 0) := (others => '0');
@@ -70,33 +77,59 @@ architecture rtl of char_gen is
   signal stage1_hsync  : std_logic := '0';
   signal stage1_vsync  : std_logic := '0';
 
+  signal stage2_hcount : std_logic_vector(10 downto 0) := (others => '0');
+  signal stage2_vcount : std_logic_vector( 9 downto 0) := (others => '0');
+  signal stage2_de     : std_logic := '0';
+  signal stage2_hsync  : std_logic := '0';
+  signal stage2_vsync  : std_logic := '0';
+
 begin
 
-  glyph_addr <= std_logic_vector(resize(shift_right(unsigned(hcount_i) - 320, 3), 8));
+  char_row   <= resize(shift_right(unsigned(vcount_i) - 160, 3), 6);
+  char_col   <= resize(shift_right(unsigned(hcount_i) - 320, 3), 7);
+  scrn_index <= resize(char_row * to_unsigned(80, 7), 12) + char_col;
+
+  scrn_addr_o <= std_logic_vector(scrn_index(11 downto 2));
+
+  process (stage1_scrn_index, scrn_rdata_i)
+  begin
+    case stage1_scrn_index(1 downto 0) is
+      when "00" =>
+        stage1_glyph_addr <= scrn_rdata_i(7 downto 0);
+      when "01" =>
+        stage1_glyph_addr <= scrn_rdata_i(15 downto 8);
+      when "10" =>
+        stage1_glyph_addr <= scrn_rdata_i(23 downto 16);
+      when "11" =>
+        stage1_glyph_addr <= scrn_rdata_i(31 downto 24);
+      when others =>
+        stage1_glyph_addr <= (others => '0');
+    end case;
+  end process;
 
   i_chargen_rom : entity work.chargen_rom
   port map (
     clk_i   => clk_i,
-    addr_i  => glyph_addr,
-    glyph_o => stage1_glyph
+    addr_i  => stage1_glyph_addr,
+    glyph_o => stage2_glyph
   );
 
   process (clk_i)
   begin
     if rising_edge(clk_i) then
 
-      de_o    <= stage1_de;
-      hsync_o <= stage1_hsync;
-      vsync_o <= stage1_vsync;
+      de_o    <= stage2_de;
+      hsync_o <= stage2_hsync;
+      vsync_o <= stage2_vsync;
 
       rgb_r_o <= x"00";
       rgb_g_o <= x"00";
       rgb_b_o <= x"00";
 
-      if stage1_de = '1' then
-        if unsigned(stage1_vcount) >= 160 and unsigned(stage1_vcount) < 560 and
-           unsigned(stage1_hcount) >= 320 and unsigned(stage1_hcount) < 960 then
-          if stage1_glyph(to_integer(unsigned(stage1_vcount(2 downto 0) & not stage1_hcount(2 downto 0)))) = '1' then
+      if stage2_de = '1' then
+        if unsigned(stage2_vcount) >= 160 and unsigned(stage2_vcount) < 560 and
+           unsigned(stage2_hcount) >= 320 and unsigned(stage2_hcount) < 960 then
+          if stage2_glyph(to_integer(unsigned(stage2_vcount(2 downto 0) & not stage2_hcount(2 downto 0)))) = '1' then
             rgb_r_o <= x"55";
             rgb_g_o <= x"ff";
             rgb_b_o <= x"ff";
@@ -109,11 +142,19 @@ begin
   process (clk_i)
   begin
     if rising_edge(clk_i) then
+      stage1_scrn_index <= scrn_index;
+
       stage1_hcount <= hcount_i;
       stage1_vcount <= vcount_i;
       stage1_de     <= de_i;
       stage1_hsync  <= hsync_i;
       stage1_vsync  <= vsync_i;
+
+      stage2_hcount <= stage1_hcount;
+      stage2_vcount <= stage1_vcount;
+      stage2_de     <= stage1_de;
+      stage2_hsync  <= stage1_hsync;
+      stage2_vsync  <= stage1_vsync;
     end if;
   end process;
 
