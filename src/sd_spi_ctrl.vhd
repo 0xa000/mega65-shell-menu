@@ -1,7 +1,8 @@
 -- sd_spi_ctrl.vhd — Read-only SPI SD-card controller for the PicoRV32 SoC.
 --
 -- Memory map (offsets from 0x8000_0000, word-aligned):
---   0x100  SD_CTRL  read  : {29'b0, sdhc, err, busy}
+--   0x100  SD_CTRL  read  : [31:24] r1  [23:16] state  [15:8] raw poll byte
+--                           [4] miso_low  [3] resp  [2:0] sdhc/err/busy
 --                   write : 1 = start sector read, 2 = re-init
 --   0x104  SD_ADDR  read/write : 32-bit sector number
 --   0x200..0x3FC  sector buffer, 128 × 32-bit little-endian words (512 bytes)
@@ -77,13 +78,21 @@ architecture rtl of sd_spi_ctrl is
   signal spi_fast    : std_logic := '0';  -- '0'=400 kHz init, '1'=25 MHz data
 
   -- -------------------------------------------------------------------------
-  -- 512-byte sector buffer (128 × 32-bit, byte-enable writes, word reads)
-  -- Vivado distributes this as LUTRAMs (512 B < BRAM threshold for SDP style).
+  -- 512-byte sector buffer (128 × 32-bit): single full-word write port
+  -- (SD side, p_sd) + registered word read port (bus side, p_bus).  Incoming
+  -- bytes are packed into word_asm and committed one 32-bit word at a time so
+  -- the array infers as a simple dual-port RAM rather than dissolving into
+  -- flip-flops.  "distributed" → SLICEM LUTRAM (chosen: keeps BRAM columns
+  -- free for the CPU); change to "block" for one RAMB18 if BRAM is preferred.
   -- -------------------------------------------------------------------------
   type sector_buf_t is array(0 to 127) of std_logic_vector(31 downto 0);
   signal sector_buf : sector_buf_t := (others => (others => '0'));
   attribute ram_style : string;
   attribute ram_style of sector_buf : signal is "distributed";
+
+  -- little-endian byte assembly for the current buffer word (bytes 0..2;
+  -- byte 3 is concatenated directly on the word write)
+  signal word_asm : std_logic_vector(23 downto 0) := (others => '0');
 
   -- -------------------------------------------------------------------------
   -- SD card FSM
@@ -91,8 +100,9 @@ architecture rtl of sd_spi_ctrl is
   type sd_st_t is (
     S_POWER_UP,      -- ≥1 ms power-up delay
     S_SEND_CLOCKS,   -- 80+ dummy clocks, CS=1
+    S_CMD_LEAD,      -- CS=0: drain 0xFF until MISO idle-high, then command
     S_CMD_SEND,      -- generic: shift-out 6-byte cmd_buf MSB-first
-    S_CMD_RESP,      -- generic: poll 0xFF until valid R1 (≤8 tries)
+    S_CMD_RESP,      -- generic: poll 0xFF until valid R1 (≤64 tries)
     S_INIT_CHK0,     -- check CMD0 R1, dispatch CMD8
     S_INIT_TRAIL8,   -- discard 4 trailing R7 bytes, then dispatch CMD55
     S_INIT_ACMD41,   -- dispatch ACMD41 (called after CMD55 R1)
@@ -110,7 +120,7 @@ architecture rtl of sd_spi_ctrl is
 
   signal cmd_buf   : std_logic_vector(47 downto 0) := (others => '0');
   signal cmd_step  : natural range 0 to 5 := 0;
-  signal rx_try    : natural range 0 to 8 := 0;
+  signal rx_try    : natural range 0 to 64 := 0;  -- R1 poll / lead-drain budget
   signal trail_cnt : natural range 0 to 3 := 0;
   signal acmd41_n  : natural range 0 to 4095 := 0;  -- ACMD41 retry counter
   signal r1_byte   : std_logic_vector(7 downto 0) := (others => '0');
@@ -118,6 +128,14 @@ architecture rtl of sd_spi_ctrl is
   signal sdhc      : std_logic := '0';   -- CCS bit from CMD58
   signal sd_busy   : std_logic := '1';   -- '1' during init or read
   signal sd_err    : std_logic := '0';
+  signal resp_seen : std_logic := '0';   -- DEBUG: card returned >=1 valid R1
+  signal miso_low_seen : std_logic := '0'; -- DEBUG: sd_miso ever driven low since power-up
+
+  -- DEBUG: last raw byte seen while polling for R1.  History: shifted values
+  -- here (e.g. 0x3f = R1 skewed 3..5 bits) diagnosed the missing post-CS
+  -- lead-in clocks (NCS) that S_CMD_LEAD now provides — cards mis-anchor the
+  -- command start bit without them.  Keep an eye on this if a new card fails.
+  signal rx_raw    : std_logic_vector(7 downto 0) := (others => '0');
 
   signal sector_addr : std_logic_vector(31 downto 0) := (others => '0');
 
@@ -214,6 +232,7 @@ begin
       if resetn = '0' then
         spi_st   <= SPI_IDLE;
         sd_clk   <= '0';
+        sd_mosi  <= '1';   -- p_spi is the sole driver of sd_mosi; idle high
         spi_done <= '0';
       end if;
     end if;
@@ -243,20 +262,30 @@ begin
       if resetn = '0' then
         sd_st    <= S_POWER_UP;
         sd_cs_n  <= '1';
-        sd_mosi  <= '1';
         spi_fast <= '0';
         sd_busy  <= '1';
         sd_err   <= '0';
         sdhc     <= '0';
+        resp_seen<= '0';
+        miso_low_seen <= '0';
+        rx_raw   <= (others => '0');
         pu_cnt   <= PU_TOP;
       else
+
+        -- DEBUG sticky: latch if the card ever drives MISO low (i.e. it is
+        -- selected, clocked, and responding). Overridden to '0' in S_POWER_UP
+        -- so it only reflects activity from init onward (and after reinit).
+        if sd_miso = '0' then
+          miso_low_seen <= '1';
+        end if;
 
         case sd_st is
 
           -- -----------------------------------------------------------------
           when S_POWER_UP =>
-            sd_cs_n <= '1';
-            sd_mosi <= '1';
+            sd_cs_n   <= '1';
+            resp_seen <= '0';   -- covers reinit path (do_reinit → S_POWER_UP)
+            miso_low_seen <= '0';
             if pu_cnt = 0 then
               clk_cnt <= 12;   -- 12 × 8 = 96 dummy clocks (≥74 required)
               sd_st   <= S_SEND_CLOCKS;
@@ -275,13 +304,34 @@ begin
                 cmd_buf    <= x"40_00_00_00_00_95";
                 cmd_step   <= 0;
                 next_st    <= S_INIT_CHK0;
-                sd_st      <= S_CMD_SEND;
+                sd_st      <= S_CMD_LEAD;
               else
                 clk_cnt     <= clk_cnt - 1;
                 spi_tx_byte <= x"FF";
                 spi_start   <= '1';
               end if;
             elsif spi_start = '0' and spi_st = SPI_IDLE then
+              spi_tx_byte <= x"FF";
+              spi_start   <= '1';
+            end if;
+
+          -- -----------------------------------------------------------------
+          -- Command lead-in (QNICE-parity): CS is already low; clock 0xFF
+          -- until MISO reads idle-high (drains an in-flight response/stream)
+          -- or the budget runs out, then send the command.  rx_try doubles
+          -- as the drain budget here; S_CMD_SEND re-zeros it for S_CMD_RESP.
+          -- -----------------------------------------------------------------
+          when S_CMD_LEAD =>
+            if spi_done = '1' then
+              if spi_rx_byte = x"FF" or rx_try = 64 then
+                sd_st <= S_CMD_SEND;
+              else
+                rx_try      <= rx_try + 1;
+                spi_tx_byte <= x"FF";
+                spi_start   <= '1';
+              end if;
+            elsif spi_start = '0' and spi_st = SPI_IDLE then
+              rx_try      <= 0;
               spi_tx_byte <= x"FF";
               spi_start   <= '1';
             end if;
@@ -310,14 +360,17 @@ begin
 
           -- -----------------------------------------------------------------
           -- Generic: poll 0xFF until R1 (MSB=0), capture in r1_byte.
-          -- 8 retries before declaring error.
+          -- 64 retries before declaring error; rx_raw keeps the last byte the
+          -- wire carried for the SD_CTRL diagnostic readback.
           -- -----------------------------------------------------------------
           when S_CMD_RESP =>
             if spi_done = '1' then
+              rx_raw <= spi_rx_byte;
               if spi_rx_byte(7) = '0' then
-                r1_byte <= spi_rx_byte;
-                sd_st   <= next_st;
-              elsif rx_try = 8 then
+                r1_byte   <= spi_rx_byte;
+                resp_seen <= '1';   -- DEBUG: card answered at least one command
+                sd_st     <= next_st;
+              elsif rx_try = 64 then
                 sd_st   <= S_ERROR;
               else
                 rx_try      <= rx_try + 1;
@@ -340,7 +393,7 @@ begin
               cmd_buf    <= x"48_00_00_01_AA_87";
               cmd_step   <= 0;
               next_st    <= S_INIT_TRAIL8;
-              sd_st      <= S_CMD_SEND;
+              sd_st      <= S_CMD_LEAD;
             else
               sd_st <= S_ERROR;  -- card did not enter SPI mode
             end if;
@@ -359,7 +412,7 @@ begin
                 cmd_buf    <= x"77_00_00_00_00_FF";
                 cmd_step   <= 0;
                 next_st    <= S_INIT_ACMD41;
-                sd_st      <= S_CMD_SEND;
+                sd_st      <= S_CMD_LEAD;
               else
                 trail_cnt   <= trail_cnt - 1;
                 spi_tx_byte <= x"FF";
@@ -377,7 +430,7 @@ begin
             cmd_buf    <= x"69_40_00_00_00_FF";  -- ACMD41, HCS=1
             cmd_step   <= 0;
             next_st    <= S_INIT_ACMD_CHK;
-            sd_st      <= S_CMD_SEND;
+            sd_st      <= S_CMD_LEAD;
 
           -- -----------------------------------------------------------------
           -- After ACMD41 R1:
@@ -392,7 +445,7 @@ begin
               cmd_buf    <= x"7A_00_00_00_00_FF";
               cmd_step   <= 0;
               next_st    <= S_INIT_TRAIL58;
-              sd_st      <= S_CMD_SEND;
+              sd_st      <= S_CMD_LEAD;
             elsif r1_byte = x"01" then
               if acmd41_n = 4000 then
                 sd_st <= S_ERROR;  -- init timeout (~1 s at 400 kHz)
@@ -401,7 +454,7 @@ begin
                 cmd_buf    <= x"77_00_00_00_00_FF";  -- retry CMD55
                 cmd_step   <= 0;
                 next_st    <= S_INIT_ACMD41;
-                sd_st      <= S_CMD_SEND;
+                sd_st      <= S_CMD_LEAD;
               end if;
             else
               sd_st <= S_ERROR;
@@ -442,6 +495,7 @@ begin
               sd_err   <= '0';
               sd_busy  <= '1';
               spi_fast <= '0';
+              sdhc     <= '0';
               pu_cnt   <= PU_TOP;
               sd_st    <= S_POWER_UP;
             elsif start_read = '1' then
@@ -461,7 +515,7 @@ begin
                              shift_left(unsigned(sector_addr), 9)
                            ) & x"FF";
               end if;
-              sd_st <= S_CMD_SEND;
+              sd_st <= S_CMD_LEAD;
             end if;
 
           -- -----------------------------------------------------------------
@@ -493,11 +547,13 @@ begin
           -- -----------------------------------------------------------------
           when S_READ_DATA =>
             if spi_done = '1' then
+              -- Pack bytes 0..2 into word_asm; on byte 3 commit the whole
+              -- 32-bit word in a single write (little-endian).
               case buf_byte is
-                when 0 => sector_buf(buf_word)( 7 downto  0) <= spi_rx_byte;
-                when 1 => sector_buf(buf_word)(15 downto  8) <= spi_rx_byte;
-                when 2 => sector_buf(buf_word)(23 downto 16) <= spi_rx_byte;
-                when 3 => sector_buf(buf_word)(31 downto 24) <= spi_rx_byte;
+                when 0 => word_asm( 7 downto  0) <= spi_rx_byte;
+                when 1 => word_asm(15 downto  8) <= spi_rx_byte;
+                when 2 => word_asm(23 downto 16) <= spi_rx_byte;
+                when 3 => sector_buf(buf_word) <= spi_rx_byte & word_asm;
               end case;
               if buf_byte = 3 then
                 buf_byte <= 0;
@@ -615,7 +671,16 @@ begin
               do_reinit <= '1';
             end if;
           end if;
-          bus_rdata_r <= (31 downto 3 => '0') & sdhc & sd_err & sd_busy;
+          -- [31:24] last R1, [23:16] FSM state (sd_st_t'pos; S_READY=10,
+          -- S_ERROR=15), [15:8] last raw poll byte, [4] miso_low_seen,
+          -- [3] resp_seen, [2:0] sdhc/err/busy.  At S_ERROR: raw=0xFF ⇒ card
+          -- silent; raw with stray zeros ⇒ card answered off byte boundary
+          -- (historically: missing NCS lead-in clocks — see S_CMD_LEAD).
+          bus_rdata_r <= r1_byte
+                       & std_logic_vector(to_unsigned(sd_st_t'pos(sd_st), 8))
+                       & rx_raw
+                       & "000" & miso_low_seen & resp_seen
+                       & sdhc & sd_err & sd_busy;
 
         else
           -- ---------------------------------------------------------------

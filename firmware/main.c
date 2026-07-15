@@ -19,6 +19,10 @@
  * Adjust DELAY_TICKS if the observed rate differs. */
 #define DELAY_TICKS 6000000u
 
+#include "fat32.h"
+#include "mhexes.h"
+// #include "screen.h"
+
 static void delay(unsigned n)
 {
     while (n--)
@@ -27,6 +31,9 @@ static void delay(unsigned n)
 
 int main(void)
 {
+    mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
+    fat32_print_partition_table();
+
     unsigned state = 0;
     for (;;) {
         /* bit 1 (drive_led) always on; bit 0 (power_led) toggles */
@@ -34,5 +41,6 @@ int main(void)
         delay(DELAY_TICKS);
         state++;
     }
+
     return 0;
 }
