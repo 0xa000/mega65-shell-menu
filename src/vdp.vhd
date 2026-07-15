@@ -1,4 +1,4 @@
--- char_gen.vhd — character generator for the PicoRV32 RM.
+-- vdp.vhd — video display processor for the PicoRV32 RM.
 --
 -- Sits between pixel_gen's timing outputs and its TMDS encoder inputs.
 -- Receives raw pixel coordinates and timing; produces pixel data and
@@ -30,7 +30,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
-entity char_gen is
+entity vdp is
   port (
     clk_i    : in  std_logic;
 
@@ -69,9 +69,9 @@ entity char_gen is
     rgb_g_o  : out std_logic_vector(7 downto 0);
     rgb_b_o  : out std_logic_vector(7 downto 0)
   );
-end entity char_gen;
+end entity vdp;
 
-architecture rtl of char_gen is
+architecture rtl of vdp is
 
   signal char_row   : unsigned(5 downto 0) := (others => '0');   -- 0 .. 49
   signal char_col   : unsigned(6 downto 0) := (others => '0');   -- 0 .. 79

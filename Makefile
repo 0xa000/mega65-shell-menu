@@ -45,7 +45,7 @@ rm_elab: $(BUILD)/firmware_pkg.vhd
 # Step 3: out-of-context RM synthesis
 $(BUILD)/rm_picorv32_synth.dcp: $(BUILD)/firmware_pkg.vhd \
 		src/video_timing.vhd src/tmds_encoder.vhd src/pixel_gen.vhd \
-		src/chargen_rom.vhd src/char_gen.vhd src/screen_ram.vhd \
+		src/chargen_rom.vhd src/vdp.vhd src/screen_ram.vhd \
 		src/sd_spi_ctrl.vhd src/qspi_flash_s25flxxxl.vhdl \
 		src/picosoc_top.vhd src/rm_top.vhd \
 		ext/picorv32/picorv32.v scripts/build.tcl

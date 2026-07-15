@@ -17,7 +17,7 @@
 --   0x8006_0008                VID_BORDER [7:0] border colour palette index
 --   0x8006_000C                VID_TEXT   [7:0] text colour palette index
 --                              (colour registers are no-ops until the
---                              palette exists in char_gen)
+--                              palette exists in vdp)
 --
 -- UART_BOOT generic (default true):
 --   true  — CPU is held in reset; upload firmware via the bootloader protocol
@@ -71,10 +71,10 @@ entity picosoc_top is
     qspi_csn_o   : out std_logic;
     qspi_clk_o   : out std_logic;
 
-    -- Video registers (0x8006_0000; connect to char_gen in rm_top).
-    -- raster_i is char_gen's raster line in the hdmi_clk domain (async to
+    -- Video registers (0x8006_0000; connect to vdp in rm_top).
+    -- raster_i is vdp's raster line in the hdmi_clk domain (async to
     -- clk; synchronized inside).  Colour outputs are registers held in the
-    -- clk domain; char_gen synchronizes them on its side.
+    -- clk domain; vdp synchronizes them on its side.
     raster_i       : in  std_logic_vector(9 downto 0);
     bg_color_o     : out std_logic_vector(7 downto 0);
     border_color_o : out std_logic_vector(7 downto 0);

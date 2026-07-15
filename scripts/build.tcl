@@ -35,7 +35,7 @@ proc read_rm_sources {} {
    read_vhdl -vhdl2008 "$root/src/tmds_encoder.vhd"
    read_vhdl -vhdl2008 "$root/src/pixel_gen.vhd"
    read_vhdl -vhdl2008 "$root/src/chargen_rom.vhd"
-   read_vhdl -vhdl2008 "$root/src/char_gen.vhd"
+   read_vhdl -vhdl2008 "$root/src/vdp.vhd"
    read_vhdl -vhdl2008 "$root/src/screen_ram.vhd"
    read_vhdl -vhdl2008 "$root/src/sd_spi_ctrl.vhd"
    read_vhdl -vhdl2008 "$root/src/qspi_flash_s25flxxxl.vhdl"

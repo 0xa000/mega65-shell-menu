@@ -1,14 +1,14 @@
 -- pixel_gen.vhd — 720p60 timing generator + TMDS output stage.
 --
--- Sits between the M2M shell and the character generator.
--- Provides raw pixel-clock timing to char_gen, accepts delayed timing and
+-- Sits between the M2M shell and the VDP.
+-- Provides raw pixel-clock timing to vdp, accepts delayed timing and
 -- pixel data back, and serialises everything into tmds_o[29:0].
 --
 -- Data flow:
 --
 --   clk (hdmi_clk_i) ──► video_timing ──► hcount_o  ──┐
 --                                          vcount_o  ──┤
---                                          de_o      ──┤  char_gen
+--                                          de_o      ──┤  vdp
 --                                          hsync_o   ──┤  (outside)
 --                                          vsync_o   ──┘
 --                                                         │
@@ -21,9 +21,9 @@
 --                    │
 --                    └──► tmds_encoder × 3 ──► tmds_o[29:0] ──► shell OSERDES
 --
--- char_gen must delay de/hsync/vsync by the same number of pipeline stages
+-- vdp must delay de/hsync/vsync by the same number of pipeline stages
 -- as its pixel data path, so they arrive at tmds_encoder aligned.
--- See char_gen.vhd for the threading pattern.
+-- See vdp.vhd for the threading pattern.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -33,7 +33,7 @@ entity pixel_gen is
     clk  : in  std_logic;   -- pixel clock = hdmi_clk_i from shell (74.25 MHz)
     rst  : in  std_logic;   -- synchronous reset
 
-    -- Raw timing outputs → char_gen (1-cycle registered from video_timing)
+    -- Raw timing outputs → vdp (1-cycle registered from video_timing)
     -- hcount/vcount are valid when de_o = '1'
     hcount_o : out std_logic_vector(10 downto 0);  -- 0 .. 1279
     vcount_o : out std_logic_vector( 9 downto 0);  -- 0 .. 719
@@ -41,8 +41,8 @@ entity pixel_gen is
     hsync_o  : out std_logic;
     vsync_o  : out std_logic;
 
-    -- Delayed timing + pixel data ← char_gen → TMDS encoders
-    -- These must be aligned: char_gen delays de/hsync/vsync to match
+    -- Delayed timing + pixel data ← vdp → TMDS encoders
+    -- These must be aligned: vdp delays de/hsync/vsync to match
     -- the latency of its pixel data path.
     de_i     : in  std_logic;
     hsync_i  : in  std_logic;
@@ -76,7 +76,7 @@ begin
       de     => de_o
     );
 
-  -- TMDS encoders take delayed timing from char_gen, not directly from
+  -- TMDS encoders take delayed timing from vdp, not directly from
   -- video_timing, so that pixel data and sync signals are aligned.
 
   -- Channel 0 (blue): carries hsync/vsync control tokens during blanking.

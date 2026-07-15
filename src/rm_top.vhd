@@ -12,7 +12,7 @@
 --
 -- UART_BOOT => true: CPU held in reset until firmware uploaded via 'make upload'.
 -- Video: pixel_gen outputs solid white; wire hcount_o/vcount_o/de_o to your
--- character generator and feed rgb_*_i back when ready.
+-- VDP and feed rgb_*_i back when ready.
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -95,13 +95,13 @@ architecture synthesis of rm_top is
 
    signal soc_leds  : std_logic_vector(1 downto 0);
    signal soc_qspi_oe : std_logic;
-   -- pixel_gen → char_gen (raw timing)
+   -- pixel_gen → vdp (raw timing)
    signal vid_hcount : std_logic_vector(10 downto 0);
    signal vid_vcount : std_logic_vector( 9 downto 0);
    signal vid_de     : std_logic;
    signal vid_hsync  : std_logic;
    signal vid_vsync  : std_logic;
-   -- char_gen → pixel_gen (delayed timing + pixel data)
+   -- vdp → pixel_gen (delayed timing + pixel data)
    signal cg_de     : std_logic;
    signal cg_hsync  : std_logic;
    signal cg_vsync  : std_logic;
@@ -114,11 +114,11 @@ architecture synthesis of rm_top is
    signal scrn_wdata : std_logic_vector(31 downto 0);
    -- screen_ram Port A → picosoc_top read data (sys_clk domain)
    signal scrn_rdata_a : std_logic_vector(31 downto 0);
-   -- screen_ram Port B → char_gen (hdmi_clk domain)
+   -- screen_ram Port B → vdp (hdmi_clk domain)
    signal scrn_rdata_b : std_logic_vector(31 downto 0);
-   -- char_gen → screen_ram Port B address
+   -- vdp → screen_ram Port B address
    signal scrn_vaddr : std_logic_vector(9 downto 0);
-   -- video registers: SoC ↔ char_gen (each side does its own CDC)
+   -- video registers: SoC ↔ vdp (each side does its own CDC)
    signal cg_raster        : std_logic_vector(9 downto 0);
    signal vid_bg_color     : std_logic_vector(7 downto 0);
    signal vid_border_color : std_logic_vector(7 downto 0);
@@ -188,7 +188,7 @@ begin
       tmds_o   => tmds_o
    );
 
-   i_chargen : entity work.char_gen
+   i_vdp : entity work.vdp
    port map (
       clk_i        => hdmi_clk_i,
       hcount_i     => vid_hcount,
