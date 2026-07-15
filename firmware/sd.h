@@ -22,7 +22,7 @@
 
 #define SD_CTRL  (*(volatile unsigned int *)0x80000100u)
 #define SD_ADDR  (*(volatile unsigned int *)0x80000104u)
-#define SD_BUF   ((volatile unsigned int *)0x80000200u)
+#define SD_BUF   ((volatile unsigned char *)0x80000200u)
 
 /* SD_CTRL read bits */
 #define SD_BUSY  (1u << 0)

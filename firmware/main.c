@@ -19,6 +19,8 @@
  * Adjust DELAY_TICKS if the observed rate differs. */
 #define DELAY_TICKS 6000000u
 
+#include <stddef.h>
+
 #include "fat32.h"
 #include "mhexes.h"
 // #include "screen.h"
@@ -32,7 +34,40 @@ static void delay(unsigned n)
 int main(void)
 {
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
-    fat32_print_partition_table();
+
+    VID_BG     = 6;
+    VID_BORDER = 14;
+    VID_TEXT   = 14;
+
+    // fat32_print_partition_table();
+    fat32_fs_t fs;
+    if (fat32_mount(&fs, 0) == 0)
+    {
+        mhx_set_xy(0, 20);
+        mhx_press_any_key(0, 0);
+        mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
+
+        fat32_dir_t dir;
+        if (fat32_opendir(&fs, "/", &dir) == 0)
+        {
+            fat32_dir_entry_t entry;
+
+            unsigned int i = 0;
+            while (i < 25)
+            {
+                if (fat32_readdir(&dir, &entry) == 1)
+                {
+                    mhx_set_xy(0, i);
+                    mhx_writef("%2u %3u %10u %s", i + 1, entry.attributes, entry.size, entry.name);
+                }
+                else
+                {
+                    break;
+                }
+                i++;
+            }
+        }
+    }
 
     unsigned state = 0;
     for (;;) {
