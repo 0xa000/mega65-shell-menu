@@ -4,6 +4,13 @@
 --   0x0000_0000 – 0x0000_FFFF  64 KB BRAM  (instructions + data, 16 K words)
 --   0x8000_0000                LED register [1:0]  write = drive LEDs
 --   0x8000_0004                GPIO input   [0]    button
+--   0x8000_0010                DESC_CTRL  write any = GO; read [0] busy,
+--                              [1] err, [15:8] diag code (shell load
+--                              descriptor — see shell_desc.h / desc_proxy)
+--   0x8000_0014                DESC_MODE_PART [7:4] mode 0=raw/1=chain,
+--                              [3:0] partition 0=auto/1..4=MBR slot
+--   0x8000_0018                DESC_START  raw LBA or start cluster
+--   0x8000_001C                DESC_LEN    byte count
 --   0x8000_0080..0x8000_0090   C64 keyboard (kbd_ctrl: typing queue, modifier
 --                              state, raw matrix window — see kbd_ctrl.vhd)
 --   0x8000_0100                SD_CTRL  read={sdhc,err,busy}, write 1=read 2=reinit
@@ -86,7 +93,13 @@ entity picosoc_top is
     raster_i       : in  std_logic_vector(9 downto 0);
     bg_color_o     : out std_logic_vector(7 downto 0);
     border_color_o : out std_logic_vector(7 downto 0);
-    text_color_o   : out std_logic_vector(7 downto 0)
+    text_color_o   : out std_logic_vector(7 downto 0);
+
+    -- Shell load-descriptor proxy over the reserved boundary pins
+    -- (0x8000_0010; serialized register writes, see desc_proxy.vhd in the
+    -- shell). Tie rsv_i to zeros for standalone builds.
+    rsv_i : in  std_logic_vector(15 downto 0) := (others => '0');
+    rsv_o : out std_logic_vector(15 downto 0)
   );
 end entity picosoc_top;
 
@@ -173,6 +186,19 @@ architecture rtl of picosoc_top is
   -- keyboard controller bus signals
   signal kbd_bus_ready : std_logic := '0';
   signal kbd_bus_rdata : std_logic_vector(31 downto 0) := (others => '0');
+
+  -- Shell load descriptor (0x8000_0010): held registers + the serializer
+  -- that clocks them into the shell's desc_proxy over rsv_o (10 items:
+  -- MODE_PART, START MSB..LSB, LEN MSB..LSB, GO; toggle handshake per item).
+  signal desc_mode_part : std_logic_vector(7 downto 0) := (others => '0');
+  signal desc_start     : std_logic_vector(31 downto 0) := (others => '0');
+  signal desc_len       : std_logic_vector(31 downto 0) := (others => '0');
+  signal ser_go         : std_logic := '0';  -- pulse from p_bus
+  signal ser_busy       : std_logic := '0';
+  signal ser_req_r      : std_logic := '0';
+  signal ser_idx_r      : unsigned(3 downto 0) := (others => '0');
+  signal ser_data_r     : std_logic_vector(7 downto 0) := (others => '0');
+  signal ser_wait       : std_logic := '0';
 
   -- Video registers (0x8006_0000)
   signal bg_color_r     : std_logic_vector(7 downto 0) := (others => '0');
@@ -360,6 +386,7 @@ begin
       mem_ready_r <= '0';
       sel_ram_d   <= '0';
       sel_scrn_d  <= '0';
+      ser_go      <= '0';
       if cpu_resetn = '0' then
         leds_r         <= (others => '0');
         bg_color_r     <= (others => '0');
@@ -377,13 +404,41 @@ begin
           mem_ready_r <= '1';
           sel_scrn_d  <= '1';
         elsif sel_gpio = '1' then
-          if cpu_mem_wstrb /= "0000" and cpu_mem_addr(2) = '0' then
-            leds_r <= cpu_mem_wdata(1 downto 0);
-          end if;
-          if cpu_mem_addr(2) = '1' then
-            gpio_rdata_r <= (31 downto 1 => '0') & button;
+          if cpu_mem_addr(4) = '0' then
+            -- legacy LED/button registers (0x00/0x04)
+            if cpu_mem_wstrb /= "0000" and cpu_mem_addr(2) = '0' then
+              leds_r <= cpu_mem_wdata(1 downto 0);
+            end if;
+            if cpu_mem_addr(2) = '1' then
+              gpio_rdata_r <= (31 downto 1 => '0') & button;
+            else
+              gpio_rdata_r <= (31 downto 2 => '0') & leds_r;
+            end if;
           else
-            gpio_rdata_r <= (31 downto 2 => '0') & leds_r;
+            -- shell load-descriptor block (0x10..0x1C)
+            if cpu_mem_wstrb /= "0000" then
+              case cpu_mem_addr(3 downto 2) is
+                when "00" =>
+                  -- GO: refused while the serializer or the shell is busy
+                  if ser_busy = '0' and rsv_i(9) = '0' then
+                    ser_go <= '1';
+                  end if;
+                when "01"   => desc_mode_part <= cpu_mem_wdata(7 downto 0);
+                when "10"   => desc_start     <= cpu_mem_wdata;
+                when others => desc_len       <= cpu_mem_wdata;
+              end case;
+            end if;
+            case cpu_mem_addr(3 downto 2) is
+              when "00" =>
+                gpio_rdata_r <= (31 downto 16 => '0')
+                                & rsv_i(7 downto 0)          -- diag code
+                                & "000000"
+                                & rsv_i(8)                   -- err latched
+                                & (ser_busy or rsv_i(9));    -- busy
+              when "01"   => gpio_rdata_r <= (31 downto 8 => '0') & desc_mode_part;
+              when "10"   => gpio_rdata_r <= desc_start;
+              when others => gpio_rdata_r <= desc_len;
+            end case;
           end if;
           mem_ready_r <= '1';
         elsif sel_vid = '1' then
@@ -408,6 +463,61 @@ begin
       end if;
     end if;
   end process p_bus;
+
+  -- -----------------------------------------------------------------------
+  -- Shell-descriptor serializer: on GO, clock the 10 descriptor items into
+  -- the shell's desc_proxy over rsv_o. Item = idx+data driven together with
+  -- the req toggle flip (the proxy's 2-FF sync guarantees the payload is
+  -- stable by the time it samples — drp_proxy pattern). rsv layout:
+  -- [15] req toggle, [14:11] item index, [7:0] data.
+  -- -----------------------------------------------------------------------
+  rsv_o <= ser_req_r & std_logic_vector(ser_idx_r) & "000" & ser_data_r;
+
+  p_desc_ser : process (clk)
+    variable item : std_logic_vector(7 downto 0);
+  begin
+    if rising_edge(clk) then
+      if cpu_resetn = '0' then
+        ser_busy  <= '0';
+        ser_req_r <= '0';
+        ser_idx_r <= (others => '0');
+        ser_wait  <= '0';
+      elsif ser_busy = '0' then
+        if ser_go = '1' then
+          ser_busy  <= '1';
+          ser_idx_r <= (others => '0');
+          ser_wait  <= '0';
+        end if;
+      elsif ser_wait = '0' then
+        -- drive item ser_idx_r and flip the toggle
+        case to_integer(ser_idx_r) is
+          when 0      => item := desc_mode_part;
+          when 1      => item := desc_start(31 downto 24);
+          when 2      => item := desc_start(23 downto 16);
+          when 3      => item := desc_start(15 downto 8);
+          when 4      => item := desc_start(7 downto 0);
+          when 5      => item := desc_len(31 downto 24);
+          when 6      => item := desc_len(23 downto 16);
+          when 7      => item := desc_len(15 downto 8);
+          when 8      => item := desc_len(7 downto 0);
+          when others => item := x"01";              -- GO
+        end case;
+        ser_data_r <= item;
+        ser_req_r  <= not ser_req_r;
+        ser_wait   <= '1';
+      else
+        -- wait for the shell's ack toggle to match
+        if rsv_i(15) = ser_req_r then
+          if ser_idx_r = 9 then
+            ser_busy <= '0';
+          else
+            ser_idx_r <= ser_idx_r + 1;
+          end if;
+          ser_wait <= '0';
+        end if;
+      end if;
+    end if;
+  end process p_desc_ser;
 
   -- -----------------------------------------------------------------------
   -- Video register plumbing.  Colour outputs are plain held registers;

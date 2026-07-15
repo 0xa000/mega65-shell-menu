@@ -1,3 +1,9 @@
+#include <stddef.h>
+
+#include "fat32.h"
+#include "mhexes.h"
+#include "shell_desc.h"
+
 /*
  * LED blink test for the PicoRV32 RM running on sys_clk (100 MHz).
  *
@@ -13,69 +19,117 @@
 #define LED_REG (*(volatile unsigned int *)0x80000000u)
 #define BTN_REG (*(volatile unsigned int *)0x80000004u)
 
-/* At 100 MHz, PicoRV32 + 1-cycle BRAM: the compiled delay loop is 3 compressed
- * instructions × 2 cycles/fetch = 6 cycles per iteration.
- * delay(6000000) ≈ 36 M cycles = 0.36 s per toggle → ~1.4 Hz blink.
- * Adjust DELAY_TICKS if the observed rate differs. */
-#define DELAY_TICKS 6000000u
+// /* At 100 MHz, PicoRV32 + 1-cycle BRAM: the compiled delay loop is 3 compressed
+//  * instructions × 2 cycles/fetch = 6 cycles per iteration.
+//  * delay(6000000) ≈ 36 M cycles = 0.36 s per toggle → ~1.4 Hz blink.
+//  * Adjust DELAY_TICKS if the observed rate differs. */
+// #define DELAY_TICKS 6000000u
 
-#include <stddef.h>
+#define MAX_NUM_FILES 10
 
-#include "fat32.h"
-#include "mhexes.h"
-// #include "screen.h"
-
-static void delay(unsigned n)
-{
-    while (n--)
-        __asm__ volatile ("nop");
-}
+// static void delay(unsigned n)
+// {
+//     while (n--)
+//         __asm__ volatile ("nop");
+// }
 
 int main(void)
 {
+    VID_BG     = 0;
+    VID_BORDER = 0;
+    VID_TEXT   = 1;
+
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
-    VID_BG     = 6;
-    VID_BORDER = 14;
-    VID_TEXT   = 14;
+    unsigned int num_files = 0;
+    fat32_dir_entry_t files[MAX_NUM_FILES];
 
-    // fat32_print_partition_table();
     fat32_fs_t fs;
-    if (fat32_mount(&fs, 0) == 0)
+    if (fat32_auto_mount(&fs) == 0)
     {
-        mhx_set_xy(0, 20);
-        mhx_press_any_key(0, 0);
-        mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
-
         fat32_dir_t dir;
         if (fat32_opendir(&fs, "/", &dir) == 0)
         {
-            fat32_dir_entry_t entry;
-
             unsigned int i = 0;
-            while (i < 25)
+            while (i < MAX_NUM_FILES)
             {
-                if (fat32_readdir(&dir, &entry) == 1)
-                {
-                    mhx_set_xy(0, i);
-                    mhx_writef("%2u %3u %10u %s", i + 1, entry.attributes, entry.size, entry.name);
-                }
-                else
-                {
+                if (fat32_readdir(&dir, &files[i]) != 1)
                     break;
-                }
+                if (files[i].name[9] != 'B' || files[i].name[10] != 'I' || files[i].name[11] != 'N')
+                    continue;
+                files[i].name[8] = '\0';
                 i++;
             }
+            num_files = i;
+        }
+
+        fat32_closedir(&dir);
+    }
+
+    const uint32_t first_data_sector = fs.start_sector + fs.num_reserved_sectors + fs.num_fats * fs.fat_size;
+
+    mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        mhx_set_xy(0, i);
+        mhx_write(files[i].name, (i == 0) ? MHX_A_INVERT : 0);
+    }
+
+    unsigned int selected = 0;
+    for (;;)
+    {
+        unsigned int new_selected = selected;
+
+        mhx_getkeycode(0);
+
+        switch (mhx_lastkey.code.key)
+        {
+        case 0x0d: // ENTER
+        {
+            const int rc = shell_desc_load_file(fs.partition + 1,
+                                                files[selected].first_cluster,
+                                                files[selected].size);
+            /* Only reached if the load failed BEFORE bitstream data hit
+             * the ICAP (no card, bad file, ...): this core is still
+             * alive. On success we are reconfigured away mid-call. */
+            mhx_set_xy(0, 24);
+            mhx_writef("load failed: code %02x", rc);
+            break;
+        }
+        case 0x1d: // CRSR-RIGHT
+        case 0x11: // CRSR-DOWN
+          new_selected++;
+          if (new_selected >= num_files)
+            new_selected = 0;
+          break;
+        case 0x9d: // CRSR-LEFT
+        case 0x91: // CRSR-UP
+          if (new_selected == 0)
+            new_selected = num_files - 1;
+          else
+            new_selected--;
+          break;
+        default:
+          break;
+        }
+
+        if (new_selected != selected)
+        {
+            mhx_set_xy(0, selected);
+            mhx_write(files[selected].name, 0);
+            mhx_set_xy(0, new_selected);
+            mhx_write(files[new_selected].name, MHX_A_INVERT);
+            selected = new_selected;
         }
     }
 
-    unsigned state = 0;
-    for (;;) {
-        /* bit 1 (drive_led) always on; bit 0 (power_led) toggles */
-        LED_REG = (state & 1u) | 2u;
-        delay(DELAY_TICKS);
-        state++;
-    }
+    // unsigned state = 0;
+    // for (;;) {
+    //     /* bit 1 (drive_led) always on; bit 0 (power_led) toggles */
+    //     LED_REG = (state & 1u) | 2u;
+    //     delay(DELAY_TICKS);
+    //     state++;
+    // }
 
     return 0;
 }

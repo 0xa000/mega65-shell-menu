@@ -119,6 +119,30 @@ void fat32_print_partition_table(void)
     }
 }
 
+int fat32_auto_mount(fat32_fs_t * fs)
+{
+    while (sd_busy());
+    unsigned tries = 0;
+    while (sd_err() && tries < 3) {
+        sd_reinit();
+        while (sd_busy());
+        ++tries;
+    }
+
+    sd_read(0);
+    while (sd_busy());
+    if (sd_err())
+        return -1;
+
+    for (unsigned int i = 0; i < 4; ++i)
+    {
+        const uint8_t partition_type = SD_BUF[0x1be + i * 16 + 4];
+        if (partition_type == 0x0b || partition_type == 0x0c)
+            return fat32_mount(fs, i);
+    }
+
+    return -1;
+}
 
 int fat32_mount(fat32_fs_t * fs, unsigned int partition)
 {
@@ -154,6 +178,7 @@ int fat32_mount(fat32_fs_t * fs, unsigned int partition)
     if (sd_err())
         return -1;
 
+    fs->partition = partition;
     fs->start_sector = start_lba;
     fs->bytes_per_sector = (((uint16_t) SD_BUF[0x00C]) << 8) + SD_BUF[0x00B];
     fs->sectors_per_cluster = SD_BUF[0x00D];

@@ -9,6 +9,8 @@
 --   0x0000_0000 – 0x0000_FFFF  64 KB BRAM (instructions + data)
 --   0x8000_0000                LED register (bit 0 = power_led, bit 1 = drive_led)
 --   0x8000_0004                GPIO input   (bit 0 = kb_restore_n_i, active low)
+--   0x8000_0010..0x8000_001C   shell load descriptor (core switch via the
+--                              shell's FAT32 walker; see shell_desc.h)
 --   0x8000_0080..0x8000_0090   C64 keyboard on J12 (kbd_ctrl.vhd)
 --
 -- UART_BOOT => true: CPU held in reset until firmware uploaded via 'make upload'.
@@ -157,7 +159,10 @@ begin
       raster_i       => cg_raster,
       bg_color_o     => vid_bg_color,
       border_color_o => vid_border_color,
-      text_color_o   => vid_text_color
+      text_color_o   => vid_text_color,
+      -- shell load-descriptor proxy (boundary reserved pins)
+      rsv_i          => rsv_i,
+      rsv_o          => rsv_o
    );
 
    i_screen_ram : entity work.screen_ram

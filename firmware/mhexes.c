@@ -301,7 +301,7 @@ void mhx_advance_cursor(uint8_t offset)
 void mhx_write(char *text, uint8_t attr)
 {
   while (*text != MHX_C_EOS) {
-    POKE((void *)mhx_saddr, *text | (attr & MHX_A_INVERT));
+    POKE((void *)mhx_saddr, mhx_ascii2screen(*text, MHX_C_DEFAULT) | (attr & MHX_A_INVERT));
     // if (!(attr & MHX_A_NOCOLOR))
     //   POKE((void *)mhx_caddr, attr & MHX_A_COLORMASK);
     mhx_advance_cursor(1);

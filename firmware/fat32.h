@@ -5,6 +5,7 @@
 
 typedef struct fat32_fs_s
 {
+    uint8_t partition;
     uint32_t start_sector;
     uint16_t bytes_per_sector;
     uint8_t  sectors_per_cluster;
@@ -36,6 +37,8 @@ typedef struct fat32_dir_entry_s
     uint32_t first_cluster;
     uint8_t attributes;
 } fat32_dir_entry_t;
+
+int fat32_auto_mount(fat32_fs_t * fs);
 
 int fat32_mount(fat32_fs_t * fs, unsigned int patition);
 
