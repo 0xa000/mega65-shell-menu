@@ -6,3 +6,5 @@ firmware/*.o
 *.str
 vivado*.zip
 clockInfo.txt
+hd_visual/
+firmware/*.d

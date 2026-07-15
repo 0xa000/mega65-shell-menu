@@ -154,6 +154,12 @@ architecture rtl of picosoc_top is
   -- UART RX (8N1)
   -- -----------------------------------------------------------------------
   type rx_state_t is (RX_IDLE, RX_START, RX_DATA, RX_STOP);
+  -- 2-FF synchronizer: uart_rx_i is the raw async pad (the shell forwards
+  -- rsrx unregistered across the DFX boundary); the FSM must only ever see
+  -- rx_sync(1).
+  signal rx_sync    : std_logic_vector(1 downto 0) := (others => '1');
+  attribute async_reg : string;
+  attribute async_reg of rx_sync : signal is "true";
   signal rx_state   : rx_state_t              := RX_IDLE;
   signal rx_clk_cnt : natural range 0 to CLK_DIV := 0;
   signal rx_bit_cnt : natural range 0 to 7    := 0;
@@ -335,20 +341,21 @@ begin
   p_uart_rx : process (clk)
   begin
     if rising_edge(clk) then
+      rx_sync  <= rx_sync(0) & uart_rx_i;
       rx_valid <= '0';
       if resetn = '0' then
         rx_state <= RX_IDLE;
       else
         case rx_state is
           when RX_IDLE =>
-            if uart_rx_i = '0' then
+            if rx_sync(1) = '0' then
               rx_clk_cnt <= CLK_DIV / 2 - 1;
               rx_state   <= RX_START;
             end if;
 
           when RX_START =>
             if rx_clk_cnt = 0 then
-              if uart_rx_i = '0' then
+              if rx_sync(1) = '0' then
                 rx_clk_cnt <= CLK_DIV - 1;
                 rx_bit_cnt <= 0;
                 rx_state   <= RX_DATA;
@@ -361,7 +368,7 @@ begin
 
           when RX_DATA =>
             if rx_clk_cnt = 0 then
-              rx_shift   <= uart_rx_i & rx_shift(7 downto 1);  -- LSB first
+              rx_shift   <= rx_sync(1) & rx_shift(7 downto 1);  -- LSB first
               rx_clk_cnt <= CLK_DIV - 1;
               if rx_bit_cnt = 7 then
                 rx_state <= RX_STOP;

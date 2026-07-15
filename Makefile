@@ -7,15 +7,34 @@ JTAG_IDX   ?= 0   # Vivado hardware server target index
 
 BUILD = build
 
-.PHONY: all firmware rm_elab rm_synth impl verify prog_full send upload clean
+.PHONY: all firmware fw_pkg full rm_elab rm_synth impl verify prog_full send upload clean
 
 all: impl
 
-# Step 1: compile firmware → build/firmware_pkg.vhd
-firmware: $(BUILD)/firmware_pkg.vhd
+# Step 1: compile firmware → build/firmware.bin (the UART-upload artifact)
+# All source/header dependencies are tracked inside firmware/Makefile (gcc -MMD),
+# so always recurse and let it decide; it is a fast no-op when up to date.
+firmware: $(BUILD)/firmware.bin
 
-$(BUILD)/firmware_pkg.vhd: firmware/start.S firmware/main.c firmware/sections.lds firmware/bin2vhdl.py
+$(BUILD)/firmware.bin: FORCE
 	$(MAKE) -C firmware CROSS=$(CROSS) BUILD=$(abspath $(BUILD))
+
+# firmware_pkg.vhd (BRAM init baked into the bitstream) is deliberately NOT
+# kept in sync with the firmware sources: during development the firmware is
+# pushed over UART (`make upload`), and refreshing the pkg would invalidate
+# every Vivado target.  It is built only if missing, or explicitly:
+#   make fw_pkg  — regenerate firmware_pkg.vhd from the current firmware
+#   make full    — fw_pkg + complete Vivado rebuild (bitstream with baked-in fw)
+$(BUILD)/firmware_pkg.vhd:
+	$(MAKE) -C firmware CROSS=$(CROSS) BUILD=$(abspath $(BUILD)) $(abspath $(BUILD))/firmware_pkg.vhd
+
+fw_pkg:
+	$(MAKE) -C firmware CROSS=$(CROSS) BUILD=$(abspath $(BUILD)) $(abspath $(BUILD))/firmware_pkg.vhd
+
+full: fw_pkg
+	$(MAKE) impl
+
+FORCE:
 
 # Step 2: quick RM elaboration check (no synthesis)
 #   Requires firmware_pkg.vhd so the firmware_pkg use-clause resolves.
@@ -27,6 +46,7 @@ rm_elab: $(BUILD)/firmware_pkg.vhd
 $(BUILD)/rm_picorv32_synth.dcp: $(BUILD)/firmware_pkg.vhd \
 		src/video_timing.vhd src/tmds_encoder.vhd src/pixel_gen.vhd \
 		src/chargen_rom.vhd src/char_gen.vhd src/screen_ram.vhd \
+		src/sd_spi_ctrl.vhd src/qspi_flash_s25flxxxl.vhdl \
 		src/picosoc_top.vhd src/rm_top.vhd \
 		ext/picorv32/picorv32.v scripts/build.tcl
 	$(VIVADO) $(VIVADO_FLAGS) -log $(BUILD)/rm_synth.log \
@@ -47,7 +67,9 @@ verify: $(BUILD)/config_picorv32_routed.dcp
 		-source scripts/build.tcl -tclargs verify
 
 # Program the full DFX bitstream via JTAG (shell + RM baked together).
-# Normal dev workflow: make impl → make prog_full → make upload (repeat upload)
+# Normal dev workflow: make impl → make prog_full → make upload (repeat upload).
+# Firmware edits only need `make upload`; use `make full` to bake them into
+# the bitstream (e.g. before reflashing or handing out a build).
 prog_full: $(BUILD)/config_picorv32.bit
 	$(VIVADO) $(VIVADO_FLAGS) -log $(BUILD)/prog_full.log \
 		-source scripts/prog.tcl -tclargs $(BUILD)/config_picorv32.bit $(JTAG_IDX)
