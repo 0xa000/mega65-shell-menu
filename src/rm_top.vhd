@@ -24,14 +24,14 @@ entity rm_top is
 port (
    sys_clk_i               : in    std_logic;
    sys_pps_i               : in    std_logic;
-   reset_m2m_n_i           : in    std_logic;
+   reset_shell_n_i         : in    std_logic;
    reset_core_n_i          : in    std_logic;
-   qnice_clk_i             : in    std_logic;
-   qnice_rst_i             : in    std_logic;
+   loader_clk_i            : in    std_logic;
+   loader_rst_i            : in    std_logic;
    core_clk1_i             : in    std_logic;
    core_clk1_rst_i         : in    std_logic;
-   hr_clk_i                : in    std_logic;
-   hr_rst_i                : in    std_logic;
+   mem_clk_i               : in    std_logic;
+   mem_rst_i               : in    std_logic;
    audio_clk_i             : in    std_logic;
    audio_rst_i             : in    std_logic;
    hdmi_clk_i              : in    std_logic;
@@ -123,7 +123,7 @@ begin
    )
    port map (
       clk          => sys_clk_i,
-      resetn       => reset_m2m_n_i,
+      resetn       => reset_shell_n_i,
       uart_rx_i    => uart_rx_i,
       button       => kb_restore_n_i,
       leds         => soc_leds,
