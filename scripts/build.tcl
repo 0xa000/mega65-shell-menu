@@ -33,7 +33,6 @@ proc read_rm_sources {} {
    read_vhdl -vhdl2008 "$build_dir/firmware_pkg.vhd"
    read_vhdl -vhdl2008 "$root/src/video_timing.vhd"
    read_vhdl -vhdl2008 "$root/src/tmds_encoder.vhd"
-   read_vhdl -vhdl2008 "$root/src/pixel_gen.vhd"
    read_vhdl -vhdl2008 "$root/src/chargen_rom.vhd"
    read_vhdl -vhdl2008 "$root/src/vdp.vhd"
    read_vhdl -vhdl2008 "$root/src/screen_ram.vhd"

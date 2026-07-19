@@ -14,8 +14,7 @@
 --   0x8000_0080..0x8000_0090   C64 keyboard on J12 (kbd_ctrl.vhd)
 --
 -- UART_BOOT => true: CPU held in reset until firmware uploaded via 'make upload'.
--- Video: pixel_gen outputs solid white; wire hcount_o/vcount_o/de_o to your
--- VDP and feed rgb_*_i back when ready.
+-- Video: vdp owns the whole pipeline (timing → char generator → TMDS codes).
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -98,19 +97,6 @@ architecture synthesis of rm_top is
 
    signal soc_leds  : std_logic_vector(1 downto 0);
    signal soc_qspi_oe : std_logic;
-   -- pixel_gen → vdp (raw timing)
-   signal vid_hcount : std_logic_vector(10 downto 0);
-   signal vid_vcount : std_logic_vector( 9 downto 0);
-   signal vid_de     : std_logic;
-   signal vid_hsync  : std_logic;
-   signal vid_vsync  : std_logic;
-   -- vdp → pixel_gen (delayed timing + pixel data)
-   signal cg_de     : std_logic;
-   signal cg_hsync  : std_logic;
-   signal cg_vsync  : std_logic;
-   signal cg_rgb_r  : std_logic_vector(7 downto 0);
-   signal cg_rgb_g  : std_logic_vector(7 downto 0);
-   signal cg_rgb_b  : std_logic_vector(7 downto 0);
    -- SoC → screen_ram/color_ram Port A (sys_clk domain; addr/wdata shared)
    signal scrn_we    : std_logic_vector(3 downto 0);
    signal clr_we     : std_logic_vector(3 downto 0);
@@ -195,44 +181,17 @@ begin
    power_led_o <= soc_leds(0);
    drive_led_o <= soc_leds(1);
 
-   i_video : entity work.pixel_gen
-   port map (
-      clk      => hdmi_clk_i,
-      rst      => hdmi_rst_i,
-      hcount_o => vid_hcount,
-      vcount_o => vid_vcount,
-      de_o     => vid_de,
-      hsync_o  => vid_hsync,
-      vsync_o  => vid_vsync,
-      de_i     => cg_de,
-      hsync_i  => cg_hsync,
-      vsync_i  => cg_vsync,
-      rgb_r_i  => cg_rgb_r,
-      rgb_g_i  => cg_rgb_g,
-      rgb_b_i  => cg_rgb_b,
-      tmds_o   => tmds_o
-   );
-
    i_vdp : entity work.vdp
    port map (
       clk_i        => hdmi_clk_i,
-      hcount_i     => vid_hcount,
-      vcount_i     => vid_vcount,
-      de_i         => vid_de,
-      hsync_i      => vid_hsync,
-      vsync_i      => vid_vsync,
+      rst_i        => hdmi_rst_i,
       scrn_addr_o  => scrn_vaddr,
       scrn_rdata_i => scrn_rdata_b,
       clr_rdata_i  => clr_rdata_b,
       raster_o       => cg_raster,
       bg_color_i     => vid_bg_color,
       border_color_i => vid_border_color,
-      de_o         => cg_de,
-      hsync_o      => cg_hsync,
-      vsync_o      => cg_vsync,
-      rgb_r_o      => cg_rgb_r,
-      rgb_g_o      => cg_rgb_g,
-      rgb_b_o      => cg_rgb_b
+      tmds_o       => tmds_o
    );
 
    -- Safe tie-offs for everything not driven by the SoC

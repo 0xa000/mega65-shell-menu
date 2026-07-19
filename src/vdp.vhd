@@ -1,27 +1,29 @@
 -- vdp.vhd — video display processor for the PicoRV32 RM.
 --
--- Sits between pixel_gen's timing outputs and its TMDS encoder inputs.
--- Receives raw pixel coordinates and timing; produces pixel data and
--- delayed timing aligned to the same pipeline depth.
+-- Owns the whole video pipeline from timing generation to TMDS codes:
+--
+--   video_timing ─► char fetch (screen/colour RAM + chargen_rom) ─► palette
+--                ─► tmds_encoder × 3 ─► tmds_o[29:0] ─► shell OSERDES
+--
+-- 720p60: 1280×720 active, 1650×750 total, 74.25 MHz pixel clock
+-- (hdmi_clk_i from the shell).
 --
 -- Pipeline threading rule:
 --   For every registered stage in the data path, add one register to
---   de/hsync/vsync as well.  The TMDS encoders in pixel_gen will then
---   see pixel data and sync signals for the same pixel simultaneously.
+--   de/hsync/vsync as well.  The TMDS encoders then see pixel data and
+--   sync signals for the same pixel simultaneously.
 --
 -- Example with chargen_rom (1 registered stage: the address register):
 --
---   Cycle K:   hcount_i → compute glyph_addr (combinatorial)
---              de_i     ─────────────────────────────────────► de_r  (registered)
---              hsync_i  ─────────────────────────────────────► hsync_r
---              vsync_i  ─────────────────────────────────────► vsync_r
+--   Cycle K:   hcount → compute glyph_addr (combinatorial)
+--              de     ─────────────────────────────────────► de_r  (registered)
+--              hsync  ─────────────────────────────────────► hsync_r
+--              vsync  ─────────────────────────────────────► vsync_r
 --              glyph_addr ──────────────────────────────────► addr_r (registered)
 --   Cycle K+1: glyph_o = rom(addr_r)           ← combinatorial from addr_r
 --              pixel_bit = glyph_o(col_bit)    ← combinatorial
---              de_o    ← de_r
---              hsync_o ← hsync_r
---              vsync_o ← vsync_r
---              rgb_*_o ← pixel colour based on pixel_bit
+--              de/hsync/vsync ← *_r
+--              rgb ← pixel colour based on pixel_bit
 --
 -- For a deeper pipeline (e.g. char RAM + glyph ROM = 2 stages), add a
 -- second set of delay registers.
@@ -32,15 +34,8 @@ use ieee.numeric_std.all;
 
 entity vdp is
   port (
-    clk_i    : in  std_logic;
-
-    -- Raw timing from pixel_gen (1-cycle registered, 720p60).
-    -- hcount/vcount are the current pixel position; valid when de_i = '1'.
-    hcount_i : in  std_logic_vector(10 downto 0);  -- 0 .. 1279
-    vcount_i : in  std_logic_vector( 9 downto 0);  -- 0 .. 719
-    de_i     : in  std_logic;
-    hsync_i  : in  std_logic;
-    vsync_i  : in  std_logic;
+    clk_i    : in  std_logic;   -- pixel clock = hdmi_clk_i from shell (74.25 MHz)
+    rst_i    : in  std_logic;   -- synchronous reset
 
     -- Screen RAM interface (40×25 cell buffer, 4 chars per 32-bit word).
     -- Drive scrn_addr_o every cycle; scrn_rdata_i is valid 1 cycle later
@@ -64,15 +59,8 @@ entity vdp is
     bg_color_i     : in  std_logic_vector(7 downto 0);
     border_color_i : in  std_logic_vector(7 downto 0);
 
-    -- Pixel data and delayed timing → pixel_gen TMDS encoders.
-    -- de/hsync/vsync must be delayed by the same number of cycles
-    -- as the pixel data path (see threading rule above).
-    de_o     : out std_logic;
-    hsync_o  : out std_logic;
-    vsync_o  : out std_logic;
-    rgb_r_o  : out std_logic_vector(7 downto 0);
-    rgb_g_o  : out std_logic_vector(7 downto 0);
-    rgb_b_o  : out std_logic_vector(7 downto 0)
+    -- TMDS codes to shell ([9:0]=ch0 blue/sync, [19:10]=ch1 green, [29:20]=ch2 red)
+    tmds_o   : out std_logic_vector(29 downto 0)
   );
 end entity vdp;
 
@@ -98,6 +86,14 @@ architecture rtl of vdp is
     14 => (0 => x"6C", 1 => x"5E", 2 => x"B5"),
     15 => (0 => x"95", 1 => x"95", 2 => x"95")
   );
+
+  -- Raw timing from video_timing (1-cycle registered).
+  -- hcount/vcount are the current pixel position; valid when vid_de = '1'.
+  signal vid_hcount : std_logic_vector(10 downto 0);  -- 0 .. 1279
+  signal vid_vcount : std_logic_vector( 9 downto 0);  -- 0 .. 719
+  signal vid_de     : std_logic;
+  signal vid_hsync  : std_logic;
+  signal vid_vsync  : std_logic;
 
   signal char_row   : unsigned(4 downto 0) := (others => '0');   -- 0 .. 24
   signal char_col   : unsigned(5 downto 0) := (others => '0');   -- 0 .. 39
@@ -127,6 +123,14 @@ architecture rtl of vdp is
   signal stage2_hsync  : std_logic := '0';
   signal stage2_vsync  : std_logic := '0';
 
+  -- End of pipeline: pixel data + aligned timing → TMDS encoders.
+  signal stage3_de     : std_logic := '0';
+  signal stage3_hsync  : std_logic := '0';
+  signal stage3_vsync  : std_logic := '0';
+  signal stage3_rgb_r  : std_logic_vector(7 downto 0) := (others => '0');
+  signal stage3_rgb_g  : std_logic_vector(7 downto 0) := (others => '0');
+  signal stage3_rgb_b  : std_logic_vector(7 downto 0) := (others => '0');
+
   -- Colour registers synchronized into the hdmi_clk domain.  Quasi-static
   -- (the CPU writes them rarely), so a 2-FF-per-bit synchronizer is enough;
   -- a torn value can only be displayed briefly during the write itself.
@@ -138,9 +142,24 @@ architecture rtl of vdp is
 
 begin
 
-  -- Raster line readback: vcount_i is the registered video_timing counter,
+  i_timing : entity work.video_timing
+    generic map (
+      H_ACTIVE => 1280, H_FP => 110, H_SYNC => 40, H_BP => 220,
+      V_ACTIVE => 720,  V_FP => 5,   V_SYNC => 5,  V_BP => 20
+    )
+    port map (
+      clk    => clk_i,
+      rst    => rst_i,
+      hcount => vid_hcount,
+      vcount => vid_vcount,
+      hsync  => vid_hsync,
+      vsync  => vid_vsync,
+      de     => vid_de
+    );
+
+  -- Raster line readback: vid_vcount is the registered video_timing counter,
   -- safe to cross domains from (no combinatorial logic on the path).
-  raster_o <= vcount_i;
+  raster_o <= vid_vcount;
 
   p_color_sync : process (clk_i)
   begin
@@ -152,8 +171,8 @@ begin
     end if;
   end process p_color_sync;
 
-  char_row   <= resize(shift_right(unsigned(vcount_i) - 160, 4), 5);
-  char_col   <= resize(shift_right(unsigned(hcount_i) - 320, 4), 6);
+  char_row   <= resize(shift_right(unsigned(vid_vcount) - 160, 4), 5);
+  char_col   <= resize(shift_right(unsigned(vid_hcount) - 320, 4), 6);
   scrn_index <= resize(char_row * to_unsigned(40, 6), 10) + char_col;
 
   scrn_addr_o <= std_logic_vector(scrn_index(9 downto 2));
@@ -192,13 +211,13 @@ begin
   begin
     if rising_edge(clk_i) then
 
-      de_o    <= stage2_de;
-      hsync_o <= stage2_hsync;
-      vsync_o <= stage2_vsync;
+      stage3_de    <= stage2_de;
+      stage3_hsync <= stage2_hsync;
+      stage3_vsync <= stage2_vsync;
 
-      rgb_r_o <= x"00";
-      rgb_g_o <= x"00";
-      rgb_b_o <= x"00";
+      stage3_rgb_r <= x"00";
+      stage3_rgb_g <= x"00";
+      stage3_rgb_b <= x"00";
 
       if stage2_de = '1' then
         if (stage2_vcount >= 160 and stage2_vcount < 560 and
@@ -208,21 +227,21 @@ begin
           video_y := unsigned(stage2_vcount) - 160;
 
           if stage2_glyph(to_integer(video_y(3 downto 1) & not video_x(3 downto 1))) = '1' then
-            rgb_r_o <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 0);
-            rgb_g_o <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 1);
-            rgb_b_o <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 2);
+            stage3_rgb_r <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 0);
+            stage3_rgb_g <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 1);
+            stage3_rgb_b <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 2);
           else
-            rgb_r_o <= palette(to_integer(unsigned(bg_color)), 0);
-            rgb_g_o <= palette(to_integer(unsigned(bg_color)), 1);
-            rgb_b_o <= palette(to_integer(unsigned(bg_color)), 2);
+            stage3_rgb_r <= palette(to_integer(unsigned(bg_color)), 0);
+            stage3_rgb_g <= palette(to_integer(unsigned(bg_color)), 1);
+            stage3_rgb_b <= palette(to_integer(unsigned(bg_color)), 2);
           end if;
 
         elsif (stage2_vcount >= 88 and stage2_vcount < 632 and
                stage2_hcount >= 256 and stage2_hcount < 1024) then
 
-            rgb_r_o <= palette(to_integer(unsigned(border_color)), 0);
-            rgb_g_o <= palette(to_integer(unsigned(border_color)), 1);
-            rgb_b_o <= palette(to_integer(unsigned(border_color)), 2);
+            stage3_rgb_r <= palette(to_integer(unsigned(border_color)), 0);
+            stage3_rgb_g <= palette(to_integer(unsigned(border_color)), 1);
+            stage3_rgb_b <= palette(to_integer(unsigned(border_color)), 2);
 
         end if;
 
@@ -237,11 +256,11 @@ begin
 
       stage2_fg_color <= stage1_fg_color;
 
-      stage1_hcount <= unsigned(hcount_i);
-      stage1_vcount <= unsigned(vcount_i);
-      stage1_de     <= de_i;
-      stage1_hsync  <= hsync_i;
-      stage1_vsync  <= vsync_i;
+      stage1_hcount <= unsigned(vid_hcount);
+      stage1_vcount <= unsigned(vid_vcount);
+      stage1_de     <= vid_de;
+      stage1_hsync  <= vid_hsync;
+      stage1_vsync  <= vid_vsync;
 
       stage2_hcount <= stage1_hcount;
       stage2_vcount <= stage1_vcount;
@@ -250,5 +269,35 @@ begin
       stage2_vsync  <= stage1_vsync;
     end if;
   end process;
+
+  -- TMDS encoders see stage3 pixel data and stage3 timing simultaneously
+  -- (see threading rule at top of file).
+
+  -- Channel 0 (blue): carries hsync/vsync control tokens during blanking.
+  i_enc_ch0 : entity work.tmds_encoder
+    port map (
+      clk => clk_i, rst => rst_i,
+      de  => stage3_de, c0 => stage3_hsync, c1 => stage3_vsync,
+      d   => stage3_rgb_b,
+      q   => tmds_o(9 downto 0)
+    );
+
+  -- Channel 1 (green): control bits fixed '0' during blanking.
+  i_enc_ch1 : entity work.tmds_encoder
+    port map (
+      clk => clk_i, rst => rst_i,
+      de  => stage3_de, c0 => '0', c1 => '0',
+      d   => stage3_rgb_g,
+      q   => tmds_o(19 downto 10)
+    );
+
+  -- Channel 2 (red): control bits fixed '0' during blanking.
+  i_enc_ch2 : entity work.tmds_encoder
+    port map (
+      clk => clk_i, rst => rst_i,
+      de  => stage3_de, c0 => '0', c1 => '0',
+      d   => stage3_rgb_r,
+      q   => tmds_o(29 downto 20)
+    );
 
 end architecture rtl;
