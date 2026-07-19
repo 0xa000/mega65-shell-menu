@@ -1,8 +1,10 @@
--- kbd_ctrl.vhd — C64 keyboard controller for the PicoRV32 SoC.
+-- kbd_ctrl.vhd — keyboard controller for the PicoRV32 SoC.
 --
--- Wraps the M2M c64kbd_to_matrix scanner (vendored from
--- MiSTer2MEGA65/M2M/vhdl/wukong, real C64 keyboard on the Wukong's J12
--- header) and turns key presses into ASCII typing events for the CPU.
+-- Consumes the M2M matrix_col/matrix_col_idx scanner interface (the scanner
+-- itself lives in the board wrapper: c64kbd_to_matrix on the Wukong's J12
+-- header, mega65kbd_to_matrix on the MEGA65's smart keyboard — electrically
+-- different, same matrix semantics) and turns key presses into ASCII typing
+-- events for the CPU.
 --
 -- Memory map (offsets from 0x8000_0000, word-aligned):
 --   0x080  KBD_ASCII     read : ASCII of oldest queued event, 0 = queue empty
@@ -64,11 +66,11 @@ entity kbd_ctrl is
     bus_wstrb : in  std_logic_vector( 3 downto 0);
     bus_rdata : out std_logic_vector(31 downto 0);
     bus_ready : out std_logic;
-    -- C64 keyboard on J12 (tri-state buffers live in the shell top)
-    kb_porta_col_n_o  : out std_logic_vector(7 downto 0);
-    kb_portb_row_n_i  : in  std_logic_vector(7 downto 0);
-    kb_portb_charge_o : out std_logic;
-    kb_restore_n_i    : in  std_logic
+    -- Keyboard matrix interface (the scanner lives in the board wrapper:
+    -- c64kbd_to_matrix on the Wukong, mega65kbd_to_matrix on the MEGA65 —
+    -- both present this same combinatorial column-read interface)
+    matrix_col_i     : in  std_logic_vector(7 downto 0);
+    matrix_col_idx_o : out integer range 0 to 9
   );
 end entity kbd_ctrl;
 
@@ -213,20 +215,11 @@ begin
   bus_rdata <= bus_rdata_r;
 
   -- -------------------------------------------------------------------------
-  -- Scanner (proven M2M component; drives/charges J12, keeps its own matrix
-  -- RAM which we read back one column per clock through matrix_col_idx)
+  -- Scanner interface: the board wrapper's scanner keeps its own matrix RAM,
+  -- which we read back one column per clock through matrix_col_idx_o
   -- -------------------------------------------------------------------------
-  i_scanner : entity work.c64kbd_to_matrix
-    port map (
-      ioclock         => clk,
-      clock_frequency => CLK_HZ,
-      porta_col_n_o   => kb_porta_col_n_o,
-      portb_row_n_i   => kb_portb_row_n_i,
-      portb_charge_o  => kb_portb_charge_o,
-      restore_n_i     => kb_restore_n_i,
-      matrix_col      => scan_col,
-      matrix_col_idx  => cap_idx
-    );
+  scan_col         <= matrix_col_i;
+  matrix_col_idx_o <= cap_idx;
 
   -- Rolling capture of the scanner's matrix (matrix_col is a combinatorial
   -- read of column cap_idx, including the cursor-synthesis overrides)

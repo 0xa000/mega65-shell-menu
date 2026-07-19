@@ -60,11 +60,10 @@ entity picosoc_top is
     button    : in  std_logic;
     leds      : out std_logic_vector(1 downto 0);
 
-    -- C64 keyboard on J12 (0x8000_0080; scanner + typing queue in kbd_ctrl)
-    kb_porta_col_n_o  : out std_logic_vector(7 downto 0);
-    kb_portb_row_n_i  : in  std_logic_vector(7 downto 0);
-    kb_portb_charge_o : out std_logic;
-    kb_restore_n_i    : in  std_logic;
+    -- Keyboard matrix (0x8000_0080; typing queue in kbd_ctrl; the scanner
+    -- lives in the board wrapper and presents the M2M matrix interface)
+    matrix_col_i     : in  std_logic_vector(7 downto 0);
+    matrix_col_idx_o : out integer range 0 to 9;
     -- SPI SD card (connect to board or tie off: sd_miso_i='1', others=open)
     sd_cs_n_o : out std_logic;
     sd_clk_o  : out std_logic;
@@ -752,10 +751,8 @@ begin
       bus_wstrb => cpu_mem_wstrb,
       bus_rdata => kbd_bus_rdata,
       bus_ready => kbd_bus_ready,
-      kb_porta_col_n_o  => kb_porta_col_n_o,
-      kb_portb_row_n_i  => kb_portb_row_n_i,
-      kb_portb_charge_o => kb_portb_charge_o,
-      kb_restore_n_i    => kb_restore_n_i
+      matrix_col_i     => matrix_col_i,
+      matrix_col_idx_o => matrix_col_idx_o
     );
 
   -- -----------------------------------------------------------------------

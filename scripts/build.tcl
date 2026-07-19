@@ -10,7 +10,8 @@
 #   vivado -mode batch -source scripts/build.tcl -tclargs impl
 #   vivado -mode batch -source scripts/build.tcl -tclargs verify
 
-set part xc7a100tfgg676-2
+set part    xc7a100tfgg676-2   ;# Wukong
+set part_r6 xc7a200tfbg484-2   ;# MEGA65 R6
 
 set script_dir  [file dirname [file normalize [info script]]]
 set root        [file normalize "$script_dir/.."]
@@ -44,10 +45,13 @@ proc read_rm_sources {} {
    read_vhdl -vhdl2008 "$root/src/color_ram.vhd"
    read_vhdl -vhdl2008 "$root/src/sd_spi_ctrl.vhd"
    read_vhdl -vhdl2008 "$root/src/c64kbd_to_matrix.vhd"
+   read_vhdl -vhdl2008 "$root/src/kb_matrix_ram.vhdl"
+   read_vhdl -vhdl2008 "$root/src/mega65kbd_to_matrix.vhdl"
    read_vhdl -vhdl2008 "$root/src/kbd_ctrl.vhd"
    read_vhdl -vhdl2008 "$root/src/qspi_flash_s25flxxxl.vhdl"
    read_vhdl -vhdl2008 "$root/src/picosoc_top.vhd"
    read_vhdl -vhdl2008 "$root/src/rm_top.vhd"
+   read_vhdl -vhdl2008 "$root/src/rm_top_r6.vhd"
 }
 
 # ---------------------------------------------------------------------------
@@ -126,5 +130,53 @@ if { $stage == "verify" } {
    exit 0
 }
 
-puts "ERROR: unknown stage '$stage' — valid: rm_elab rm_synth impl verify"
+# ---------------------------------------------------------------------------
+# R6 variants: same SoC, board wrapper rm_top_r6 (mega65kbd scanner, external
+# micro-SD). Links against the mega65-shell R6 static.
+# ---------------------------------------------------------------------------
+if { $stage == "rm_synth_r6" } {
+   read_rm_sources
+   synth_design -top rm_top_r6 -part $part_r6 -mode out_of_context
+   write_checkpoint -force "$build_dir/rm_picorv32_r6_synth.dcp"
+   report_utilization -file "$build_dir/rm_picorv32_r6_synth_util.rpt"
+   puts "== R6 RM synthesis OK — $build_dir/rm_picorv32_r6_synth.dcp =="
+   exit 0
+}
+
+if { $stage == "impl_r6" } {
+   set static_locked_r6 [file normalize "$root/../mega65-shell/build/r6/static_locked.dcp"]
+   foreach a [lrange $argv 1 end] {
+      if { [regexp {^STATIC_LOCKED=(.*)$} $a -> v] } {
+         set static_locked_r6 [file normalize $v]
+      }
+   }
+   if { ![file exists $static_locked_r6] } {
+      puts "ERROR: static_locked.dcp not found at $static_locked_r6"
+      puts "       Run the mega65-shell link stage first (make BOARD=r6 link)."
+      exit 1
+   }
+   open_checkpoint $static_locked_r6
+   read_checkpoint -cell RM "$build_dir/rm_picorv32_r6_synth.dcp"
+
+   # Same in-memory CDC exceptions as the Wukong impl; the R6 static's
+   # 100 MHz board clock is named "clk" (input pin, not a generated clock)
+   set_max_delay -datapath_only 10.000       -from [get_clocks hdmi_clk]       -to   [get_cells {RM/i_soc/raster_meta_reg[*]}]
+   set color_meta [get_cells -quiet {RM/i_vdp/*_color_meta_reg[*]}]
+   if { [llength $color_meta] > 0 } {
+      set_max_delay -datapath_only 13.468          -from [get_clocks clk] -to $color_meta
+   }
+
+   opt_design
+   place_design
+   route_design
+
+   write_checkpoint -force "$build_dir/config_picorv32_r6_routed.dcp"
+   report_timing_summary -file "$build_dir/config_picorv32_r6_timing.rpt"
+   report_utilization     -file "$build_dir/config_picorv32_r6_util.rpt"
+   write_bitstream -force -bin_file "$build_dir/config_picorv32_r6"
+   puts "== R6 implementation OK — $build_dir/config_picorv32_r6_pblock_RM_partial.bin =="
+   exit 0
+}
+
+puts "ERROR: unknown stage '$stage' — valid: rm_elab rm_synth impl verify rm_synth_r6 impl_r6"
 exit 1

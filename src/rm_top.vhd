@@ -114,8 +114,25 @@ architecture synthesis of rm_top is
    signal cg_raster        : std_logic_vector(9 downto 0);
    signal vid_bg_color     : std_logic_vector(7 downto 0);
    signal vid_border_color : std_logic_vector(7 downto 0);
+   -- keyboard scanner <-> SoC matrix interface
+   signal matrix_col       : std_logic_vector(7 downto 0);
+   signal matrix_col_idx   : integer range 0 to 9;
 
 begin
+
+   -- C64 keyboard scanner on J12 (board-specific; the SoC consumes the
+   -- generic M2M matrix interface)
+   i_scanner : entity work.c64kbd_to_matrix
+      port map (
+         ioclock         => sys_clk_i,
+         clock_frequency => 100_000_000,
+         porta_col_n_o   => kb_porta_col_n_o,
+         portb_row_n_i   => kb_portb_row_n_i,
+         portb_charge_o  => kb_portb_charge_o,
+         restore_n_i     => kb_restore_n_i,
+         matrix_col      => matrix_col,
+         matrix_col_idx  => matrix_col_idx
+      );
 
    i_soc : entity work.picosoc_top
    generic map (
@@ -127,10 +144,8 @@ begin
       uart_rx_i    => uart_rx_i,
       button       => kb_restore_n_i,
       leds         => soc_leds,
-      kb_porta_col_n_o  => kb_porta_col_n_o,
-      kb_portb_row_n_i  => kb_portb_row_n_i,
-      kb_portb_charge_o => kb_portb_charge_o,
-      kb_restore_n_i    => kb_restore_n_i,
+      matrix_col_i     => matrix_col,
+      matrix_col_idx_o => matrix_col_idx,
       sd_cs_n_o    => sd_reset_o,
       sd_clk_o     => sd_clk_o,
       sd_mosi_o    => sd_mosi_o,
