@@ -16,7 +16,10 @@
 --   0x8000_0100                SD_CTRL  read={sdhc,err,busy}, write 1=read 2=reinit
 --   0x8000_0104                SD_ADDR  sector address (32-bit)
 --   0x8000_0200..0x8000_03FC   SD sector buffer (128 × 32-bit, little-endian)
---   0x8002_0000..0x8002_0F9C   Screen RAM  (80×50 chars, 4 per 32-bit word)
+--   0x8002_0000..0x8002_03E7   Screen RAM  (40×25 chars, 4 per 32-bit word)
+--   0x8003_0000..0x8003_03E7   Colour RAM  (one byte per cell, same layout
+--                              as screen RAM; [3:0] = foreground colour,
+--                              [7:4] reserved for future attributes)
 --   0x8004_0000                QSPI_CTRL  write: action byte; read: status bits
 --   0x8004_0004                QSPI_ADDR  flash block address (32-bit)
 --   0x8004_0200..0x8004_03FC   QSPI sector buffer (128 × 32-bit, read-only)
@@ -24,9 +27,8 @@
 --                              (0..749; counts through blanking, >=720 = vblank)
 --   0x8006_0004                VID_BG     [7:0] background colour palette index
 --   0x8006_0008                VID_BORDER [7:0] border colour palette index
---   0x8006_000C                VID_TEXT   [7:0] text colour palette index
---                              (colour registers are no-ops until the
---                              palette exists in vdp)
+--   0x8006_000C                reserved (was VID_TEXT; per-cell foreground
+--                              colour now comes from colour RAM)
 --
 -- UART_BOOT generic (default true):
 --   true  — CPU is held in reset; upload firmware via the bootloader protocol
@@ -79,6 +81,13 @@ entity picosoc_top is
     scrn_wdata_o : out std_logic_vector(31 downto 0);
     scrn_rdata_i : in  std_logic_vector(31 downto 0);
 
+    -- Colour RAM port (0x8003_0000; drives color_ram Port A in rm_top).
+    -- Shares scrn_addr_o/scrn_wdata_o with the screen RAM port (both RAMs
+    -- have the same word layout); only the write enables and read data
+    -- differ.  Timing identical to the screen RAM port.
+    clr_we_o     : out std_logic_vector(3 downto 0);
+    clr_rdata_i  : in  std_logic_vector(31 downto 0);
+
     -- QSPI flash (0x8004_0000; connect to board QSPI pins or tie off)
     qspi_db_o    : out std_logic_vector(3 downto 0);
     qspi_db_i    : in  std_logic_vector(3 downto 0);
@@ -93,7 +102,6 @@ entity picosoc_top is
     raster_i       : in  std_logic_vector(9 downto 0);
     bg_color_o     : out std_logic_vector(7 downto 0);
     border_color_o : out std_logic_vector(7 downto 0);
-    text_color_o   : out std_logic_vector(7 downto 0);
 
     -- Shell load-descriptor proxy over the reserved boundary pins
     -- (0x8000_0010; serialized register writes, see desc_proxy.vhd in the
@@ -165,6 +173,7 @@ architecture rtl of picosoc_top is
   signal sel_kbd      : std_logic;
   signal sel_sd       : std_logic;
   signal sel_scrn     : std_logic;
+  signal sel_clr      : std_logic;
   signal sel_qspi     : std_logic;
   signal sel_vid      : std_logic;
   signal cpu_wr_en    : std_logic;     -- CPU RAM write this cycle
@@ -172,6 +181,7 @@ architecture rtl of picosoc_top is
   signal mem_ready_r  : std_logic := '0';
   signal sel_ram_d    : std_logic := '0';  -- sel_ram delayed 1 cycle for rdata mux
   signal sel_scrn_d   : std_logic := '0'; -- sel_scrn delayed 1 cycle for rdata mux
+  signal sel_clr_d    : std_logic := '0'; -- sel_clr delayed 1 cycle for rdata mux
   signal gpio_rdata_r : std_logic_vector(31 downto 0) := (others => '0');
   signal leds_r       : std_logic_vector(1 downto 0)  := (others => '0');
 
@@ -203,7 +213,6 @@ architecture rtl of picosoc_top is
   -- Video registers (0x8006_0000)
   signal bg_color_r     : std_logic_vector(7 downto 0) := (others => '0');
   signal border_color_r : std_logic_vector(7 downto 0) := (others => '0');
-  signal text_color_r   : std_logic_vector(7 downto 0) := (others => '0');
   -- raster_i CDC (hdmi_clk → clk): 2-FF sync per bit, then commit only when
   -- two consecutive samples agree.  The raster line changes once per
   -- scanline (~1350 pixel clocks), so a sample torn across the increment
@@ -288,16 +297,20 @@ begin
   cpu_mem_ready <= mem_ready_r or sd_bus_ready or qspi_bus_ready or kbd_bus_ready;
   cpu_mem_rdata <= bram_rdout        when sel_ram_d     = '1'
                    else scrn_rdata_i  when sel_scrn_d   = '1'
+                   else clr_rdata_i   when sel_clr_d    = '1'
                    else sd_bus_rdata  when sd_bus_ready  = '1'
                    else qspi_bus_rdata when qspi_bus_ready = '1'
                    else kbd_bus_rdata when kbd_bus_ready = '1'
                    else gpio_rdata_r;
   leds          <= leds_r;
 
-  -- Screen RAM write outputs: pulsed for exactly one cycle per bus transaction
-  -- (cpu_mem_valid='1' and mem_ready_r='0' is the first and only active cycle).
+  -- Screen/colour RAM write outputs: pulsed for exactly one cycle per bus
+  -- transaction (cpu_mem_valid='1' and mem_ready_r='0' is the first and only
+  -- active cycle).  Address and write data are shared by both RAMs.
   scrn_we_o    <= cpu_mem_wstrb when (cpu_mem_valid = '1' and mem_ready_r = '0'
                                       and sel_scrn = '1') else (others => '0');
+  clr_we_o     <= cpu_mem_wstrb when (cpu_mem_valid = '1' and mem_ready_r = '0'
+                                      and sel_clr = '1') else (others => '0');
   scrn_addr_o  <= cpu_mem_addr(9 downto 2);
   scrn_wdata_o <= cpu_mem_wdata;
 
@@ -307,7 +320,8 @@ begin
   --   GPIO:  addr[31]='1', addr[18:17]="00", addr[9:7]="000" → 0x8000_0000..0x8000_007F
   --   KBD:   addr[31]='1', addr[18:17]="00", addr[9:7]="001" → 0x8000_0080..0x8000_00FF
   --   SD:    addr[31]='1', addr[18:17]="00", addr[9:8]/="00" → 0x8000_0100..0x8000_03FF
-  --   SCRN:  addr[31]='1', addr[18:17]="01"                  → 0x8002_0000..
+  --   SCRN:  addr[31]='1', addr[18:17]="01", addr[16]='0'    → 0x8002_0000..
+  --   CLR:   addr[31]='1', addr[18:17]="01", addr[16]='1'    → 0x8003_0000..
   --   QSPI:  addr[31]='1', addr[18:17]="10"                  → 0x8004_0000..
   --   VID:   addr[31]='1', addr[18:17]="11"                  → 0x8006_0000..
   -- -----------------------------------------------------------------------
@@ -324,7 +338,11 @@ begin
                    and cpu_mem_addr(18 downto 17) = "00"
                    and cpu_mem_addr(9 downto 8) /= "00" else '0';
   sel_scrn <= '1' when cpu_mem_addr(31) = '1'
-                   and cpu_mem_addr(18 downto 17) = "01" else '0';
+                   and cpu_mem_addr(18 downto 17) = "01"
+                   and cpu_mem_addr(16) = '0' else '0';
+  sel_clr  <= '1' when cpu_mem_addr(31) = '1'
+                   and cpu_mem_addr(18 downto 17) = "01"
+                   and cpu_mem_addr(16) = '1' else '0';
   sel_qspi <= '1' when cpu_mem_addr(31) = '1'
                    and cpu_mem_addr(18 downto 17) = "10" else '0';
   sel_vid  <= '1' when cpu_mem_addr(31) = '1'
@@ -386,12 +404,12 @@ begin
       mem_ready_r <= '0';
       sel_ram_d   <= '0';
       sel_scrn_d  <= '0';
+      sel_clr_d   <= '0';
       ser_go      <= '0';
       if cpu_resetn = '0' then
         leds_r         <= (others => '0');
         bg_color_r     <= (others => '0');
         border_color_r <= (others => '0');
-        text_color_r   <= (others => '0');
       elsif cpu_mem_valid = '1' and mem_ready_r = '0' then
         if sel_ram = '1' then
           -- BRAM: registered read gives bram_rdout valid next cycle; assert
@@ -403,6 +421,10 @@ begin
           -- arrives 1 cycle later via scrn_rdata_i (same pattern as BRAM).
           mem_ready_r <= '1';
           sel_scrn_d  <= '1';
+        elsif sel_clr = '1' then
+          -- Colour RAM: same pattern as screen RAM (clr_we_o / clr_rdata_i).
+          mem_ready_r <= '1';
+          sel_clr_d   <= '1';
         elsif sel_gpio = '1' then
           if cpu_mem_addr(4) = '0' then
             -- legacy LED/button registers (0x00/0x04)
@@ -448,15 +470,14 @@ begin
             case cpu_mem_addr(3 downto 2) is
               when "01"   => bg_color_r     <= cpu_mem_wdata(7 downto 0);
               when "10"   => border_color_r <= cpu_mem_wdata(7 downto 0);
-              when "11"   => text_color_r   <= cpu_mem_wdata(7 downto 0);
-              when others => null;   -- VID_RASTER is read-only
+              when others => null;   -- VID_RASTER read-only; 0x0C reserved
             end case;
           end if;
           case cpu_mem_addr(3 downto 2) is
             when "00"   => gpio_rdata_r <= (31 downto 10 => '0') & raster_r;
             when "01"   => gpio_rdata_r <= (31 downto  8 => '0') & bg_color_r;
             when "10"   => gpio_rdata_r <= (31 downto  8 => '0') & border_color_r;
-            when others => gpio_rdata_r <= (31 downto  8 => '0') & text_color_r;
+            when others => gpio_rdata_r <= (others => '0');  -- reserved
           end case;
           mem_ready_r <= '1';
         end if;
@@ -526,7 +547,6 @@ begin
   -- -----------------------------------------------------------------------
   bg_color_o     <= bg_color_r;
   border_color_o <= border_color_r;
-  text_color_o   <= text_color_r;
 
   p_raster_sync : process (clk)
   begin

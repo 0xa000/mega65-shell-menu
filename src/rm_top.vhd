@@ -111,21 +111,23 @@ architecture synthesis of rm_top is
    signal cg_rgb_r  : std_logic_vector(7 downto 0);
    signal cg_rgb_g  : std_logic_vector(7 downto 0);
    signal cg_rgb_b  : std_logic_vector(7 downto 0);
-   -- SoC → screen_ram Port A (sys_clk domain)
+   -- SoC → screen_ram/color_ram Port A (sys_clk domain; addr/wdata shared)
    signal scrn_we    : std_logic_vector(3 downto 0);
+   signal clr_we     : std_logic_vector(3 downto 0);
    signal scrn_addr  : std_logic_vector(7 downto 0);
    signal scrn_wdata : std_logic_vector(31 downto 0);
-   -- screen_ram Port A → picosoc_top read data (sys_clk domain)
+   -- screen_ram/color_ram Port A → picosoc_top read data (sys_clk domain)
    signal scrn_rdata_a : std_logic_vector(31 downto 0);
-   -- screen_ram Port B → vdp (hdmi_clk domain)
+   signal clr_rdata_a  : std_logic_vector(31 downto 0);
+   -- screen_ram/color_ram Port B → vdp (hdmi_clk domain)
    signal scrn_rdata_b : std_logic_vector(31 downto 0);
-   -- vdp → screen_ram Port B address
+   signal clr_rdata_b  : std_logic_vector(31 downto 0);
+   -- vdp → screen_ram/color_ram Port B address (shared)
    signal scrn_vaddr : std_logic_vector(7 downto 0);
    -- video registers: SoC ↔ vdp (each side does its own CDC)
    signal cg_raster        : std_logic_vector(9 downto 0);
    signal vid_bg_color     : std_logic_vector(7 downto 0);
    signal vid_border_color : std_logic_vector(7 downto 0);
-   signal vid_text_color   : std_logic_vector(7 downto 0);
 
 begin
 
@@ -151,6 +153,8 @@ begin
       scrn_addr_o  => scrn_addr,
       scrn_wdata_o => scrn_wdata,
       scrn_rdata_i => scrn_rdata_a,
+      clr_we_o     => clr_we,
+      clr_rdata_i  => clr_rdata_a,
       qspi_db_o    => qspi_d_o,
       qspi_db_i    => qspi_d_i,
       qspi_db_oe_o => soc_qspi_oe,
@@ -159,7 +163,6 @@ begin
       raster_i       => cg_raster,
       bg_color_o     => vid_bg_color,
       border_color_o => vid_border_color,
-      text_color_o   => vid_text_color,
       -- shell load-descriptor proxy (boundary reserved pins)
       rsv_i          => rsv_i,
       rsv_o          => rsv_o
@@ -175,6 +178,18 @@ begin
       clk_b   => hdmi_clk_i,
       addr_b  => scrn_vaddr,
       rdata_b => scrn_rdata_b
+   );
+
+   i_color_ram : entity work.color_ram
+   port map (
+      clk_a   => sys_clk_i,
+      we_a    => clr_we,
+      addr_a  => scrn_addr,
+      wdata_a => scrn_wdata,
+      rdata_a => clr_rdata_a,
+      clk_b   => hdmi_clk_i,
+      addr_b  => scrn_vaddr,
+      rdata_b => clr_rdata_b
    );
 
    power_led_o <= soc_leds(0);
@@ -208,10 +223,10 @@ begin
       vsync_i      => vid_vsync,
       scrn_addr_o  => scrn_vaddr,
       scrn_rdata_i => scrn_rdata_b,
+      clr_rdata_i  => clr_rdata_b,
       raster_o       => cg_raster,
       bg_color_i     => vid_bg_color,
       border_color_i => vid_border_color,
-      text_color_i   => vid_text_color,
       de_o         => cg_de,
       hsync_o      => cg_hsync,
       vsync_o      => cg_vsync,

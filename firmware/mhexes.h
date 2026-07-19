@@ -21,8 +21,8 @@
 
 // this is currently hard defined, but should be a screen definition struct...
 #define mhx_base_scr (0x80020000u)
-// #define mhx_base_col 0xd800
-// #define mhx_base_col24 0xff80000
+// colour RAM: fg colour in [3:0], upper bits reserved (see screen.h)
+#define mhx_base_col (0x80030000u)
 #define mhx_scr_width (SCRN_COLS)
 #define mhx_scr_height (SCRN_ROWS)
 

@@ -42,11 +42,17 @@ entity vdp is
     hsync_i  : in  std_logic;
     vsync_i  : in  std_logic;
 
-    -- Screen RAM interface (80×25 cell buffer, 4 chars per 32-bit word).
+    -- Screen RAM interface (40×25 cell buffer, 4 chars per 32-bit word).
     -- Drive scrn_addr_o every cycle; scrn_rdata_i is valid 1 cycle later
     -- (registered inside screen_ram).  See pipeline notes at top of file.
     scrn_addr_o  : out std_logic_vector(7 downto 0);   -- word address 0..249
     scrn_rdata_i : in  std_logic_vector(31 downto 0);  -- 32-bit word from RAM
+
+    -- Colour RAM interface.  Identical layout and timing as screen RAM;
+    -- scrn_addr_o addresses both RAMs (their port Bs share the address in
+    -- rm_top).  Per cell: [3:0] = foreground colour palette index,
+    -- [7:4] reserved for future attributes (ignored here).
+    clr_rdata_i  : in  std_logic_vector(31 downto 0);  -- 32-bit word from RAM
 
     -- CPU-visible video registers (register file lives in picosoc_top on
     -- sys_clk; CDC for the colour inputs is done here, CDC for raster_o is
@@ -54,10 +60,9 @@ entity vdp is
     -- raster_o: current raster line, 0 .. V_TOTAL-1 (749 for 720p).  Counts
     -- straight through blanking, VIC-style: >= 720 means vertical blanking.
     raster_o       : out std_logic_vector(9 downto 0);
-    -- Palette indices (palette TBD; synchronized but not consumed yet).
+    -- Palette indices.  Foreground colour comes per-cell from colour RAM.
     bg_color_i     : in  std_logic_vector(7 downto 0);
     border_color_i : in  std_logic_vector(7 downto 0);
-    text_color_i   : in  std_logic_vector(7 downto 0);
 
     -- Pixel data and delayed timing → pixel_gen TMDS encoders.
     -- de/hsync/vsync must be delayed by the same number of cycles
@@ -101,6 +106,13 @@ architecture rtl of vdp is
   signal stage1_glyph_addr : std_logic_vector(7 downto 0) := (others => '0');
   signal stage2_glyph : std_logic_vector(63 downto 0) := (others => '0');
 
+  -- Foreground colour, byte-selected from clr_rdata_i in lockstep with the
+  -- glyph fetch: stage1 select is combinatorial, the register below aligns
+  -- it with stage2_glyph (chargen_rom's address register adds the same
+  -- 1-cycle delay on the glyph path).
+  signal stage1_fg_color : std_logic_vector(7 downto 0);
+  signal stage2_fg_color : std_logic_vector(7 downto 0) := (others => '0');
+
   signal stage1_scrn_index : unsigned(9 downto 0) := (others => '0');
 
   signal stage1_hcount : unsigned(10 downto 0) := (others => '0');
@@ -118,14 +130,11 @@ architecture rtl of vdp is
   -- Colour registers synchronized into the hdmi_clk domain.  Quasi-static
   -- (the CPU writes them rarely), so a 2-FF-per-bit synchronizer is enough;
   -- a torn value can only be displayed briefly during the write itself.
-  -- Not consumed yet — pixel colours below stay hardcoded until the palette
-  -- exists — so synthesis trims all of this for now.
   signal bg_color_meta,     bg_color     : std_logic_vector(7 downto 0) := (others => '0');
   signal border_color_meta, border_color : std_logic_vector(7 downto 0) := (others => '0');
-  signal text_color_meta,   text_color   : std_logic_vector(7 downto 0) := (others => '0');
   attribute async_reg : string;
   attribute async_reg of bg_color_meta, bg_color, border_color_meta,
-    border_color, text_color_meta, text_color : signal is "true";
+    border_color : signal is "true";
 
 begin
 
@@ -140,8 +149,6 @@ begin
       bg_color          <= bg_color_meta;
       border_color_meta <= border_color_i;
       border_color      <= border_color_meta;
-      text_color_meta   <= text_color_i;
-      text_color        <= text_color_meta;
     end if;
   end process p_color_sync;
 
@@ -151,19 +158,24 @@ begin
 
   scrn_addr_o <= std_logic_vector(scrn_index(9 downto 2));
 
-  process (stage1_scrn_index, scrn_rdata_i)
+  process (stage1_scrn_index, scrn_rdata_i, clr_rdata_i)
   begin
     case stage1_scrn_index(1 downto 0) is
       when "00" =>
         stage1_glyph_addr <= scrn_rdata_i(7 downto 0);
+        stage1_fg_color   <= clr_rdata_i(7 downto 0);
       when "01" =>
         stage1_glyph_addr <= scrn_rdata_i(15 downto 8);
+        stage1_fg_color   <= clr_rdata_i(15 downto 8);
       when "10" =>
         stage1_glyph_addr <= scrn_rdata_i(23 downto 16);
+        stage1_fg_color   <= clr_rdata_i(23 downto 16);
       when "11" =>
         stage1_glyph_addr <= scrn_rdata_i(31 downto 24);
+        stage1_fg_color   <= clr_rdata_i(31 downto 24);
       when others =>
         stage1_glyph_addr <= (others => '0');
+        stage1_fg_color   <= (others => '0');
     end case;
   end process;
 
@@ -196,9 +208,9 @@ begin
           video_y := unsigned(stage2_vcount) - 160;
 
           if stage2_glyph(to_integer(video_y(3 downto 1) & not video_x(3 downto 1))) = '1' then
-            rgb_r_o <= palette(to_integer(unsigned(text_color)), 0);
-            rgb_g_o <= palette(to_integer(unsigned(text_color)), 1);
-            rgb_b_o <= palette(to_integer(unsigned(text_color)), 2);
+            rgb_r_o <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 0);
+            rgb_g_o <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 1);
+            rgb_b_o <= palette(to_integer(unsigned(stage2_fg_color(3 downto 0))), 2);
           else
             rgb_r_o <= palette(to_integer(unsigned(bg_color)), 0);
             rgb_g_o <= palette(to_integer(unsigned(bg_color)), 1);
@@ -222,6 +234,8 @@ begin
   begin
     if rising_edge(clk_i) then
       stage1_scrn_index <= scrn_index;
+
+      stage2_fg_color <= stage1_fg_color;
 
       stage1_hcount <= unsigned(hcount_i);
       stage1_vcount <= unsigned(vcount_i);

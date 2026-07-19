@@ -15,10 +15,10 @@
 #define POKE(X, Y) (*(volatile unsigned char *)(uintptr_t)(X)) = Y
 #define PEEK(X) (*(volatile unsigned char *)(uintptr_t)(X))
 
-uintptr_t mhx_saddr = mhx_base_scr, mhx_caddr = 0; // mhx_base_col;
+uintptr_t mhx_saddr = mhx_base_scr, mhx_caddr = mhx_base_col;
 
 int8_t mhx_posx = 0, mhx_posy = 0;
-uint8_t mhx_curattr = 0, mhx_border = 0, mhx_back = 0;
+uint8_t mhx_curattr = MHX_A_WHITE, mhx_border = 0, mhx_back = 0;
 
 mhx_keycode_t mhx_lastkey;
 
@@ -163,16 +163,12 @@ char *mhx_strncpy(char *dst, char *src, uint16_t maxlen)
 
 void mhx_clearscreen(uint8_t code, uint8_t color)
 {
-  (void) color;
-
   // wait for raster leaving screen
   // if ((color & MHX_A_FLIP) == MHX_A_FLIP)
   //   while (!(PEEK(0xD011) & 0x80));
 
   lfill((long)mhx_base_scr, code, mhx_scr_width*mhx_scr_height);
-  // lfill((long)mhx_base_col24, color & MHX_A_COLORMASK, mhx_scr_width*mhx_scr_height);
-  // memset((void *)mhx_base_scr, code, mhx_scr_width*mhx_scr_height);
-  // memset((void *)mhx_base_col, color, mhx_scr_width*mhx_scr_height);
+  lfill((long)mhx_base_col, color & MHX_A_COLORMASK, mhx_scr_width*mhx_scr_height);
 }
 
 // void mhx_screencolor(uint8_t back, uint8_t border)
@@ -210,9 +206,9 @@ void mhx_hl_lines(uint8_t line_start, uint8_t line_end, uint8_t attr)
         POKE(mhx_saddr, PEEK(mhx_saddr) & 0x7f);
   }
 
-  // if (!(attr & MHX_A_NOCOLOR)) {
-  //   memset((void *)mhx_caddr, attr & MHX_A_COLORMASK, line_end);
-  // }
+  if (!(attr & MHX_A_NOCOLOR)) {
+    lfill((long)mhx_caddr, attr & MHX_A_COLORMASK, line_end);
+  }
 }
 
 void mhx_draw_rect(uint8_t ux, uint8_t uy, uint8_t width, uint8_t height, char *title, uint8_t attr, uint8_t clear_inside)
@@ -228,8 +224,8 @@ void mhx_draw_rect(uint8_t ux, uint8_t uy, uint8_t width, uint8_t height, char *
     mhx_write_xy(ux + 2, uy, title, attr);
     mhx_set_xy(ux, uy);
   }
-  // if (clear_inside)
-  //   memset((void *)mhx_caddr, attr & MHX_A_COLORMASK, width + 2);
+  if (clear_inside)
+    lfill((long)mhx_caddr, attr & MHX_A_COLORMASK, width + 2);
   mhx_saddr += mhx_scr_width;
   mhx_caddr += mhx_scr_width;
   for (x = 0; x < height; x++, mhx_saddr += mhx_scr_width, mhx_caddr += mhx_scr_width) {
@@ -237,14 +233,14 @@ void mhx_draw_rect(uint8_t ux, uint8_t uy, uint8_t width, uint8_t height, char *
     POKE(mhx_saddr + width + 1, 0x5d | (attr & MHX_A_INVERT));
     if (clear_inside) {
       lfill((long)(mhx_saddr + 1), 0x20 | (attr & MHX_A_INVERT), width);
-      // memset((void *)mhx_caddr, attr & MHX_A_COLORMASK, width + 2);
+      lfill((long)mhx_caddr, attr & MHX_A_COLORMASK, width + 2);
     }
   }
   POKE(mhx_saddr, 0x6d | (attr & MHX_A_INVERT));
   lfill((long)(mhx_saddr + 1), 0x40 | (attr & MHX_A_INVERT), width);
   POKE(mhx_saddr + width + 1, 0x7d | (attr & MHX_A_INVERT));
-  // if (clear_inside)
-  //   memset((void *)mhx_caddr, attr & MHX_A_COLORMASK, width + 2);
+  if (clear_inside)
+    lfill((long)mhx_caddr, attr & MHX_A_COLORMASK, width + 2);
 }
 
 void mhx_set_xy(uint8_t ux, uint8_t uy)
@@ -252,7 +248,7 @@ void mhx_set_xy(uint8_t ux, uint8_t uy)
   if (ux >= mhx_scr_width || uy >= mhx_scr_height)
     return;
   mhx_saddr = ux + uy*mhx_scr_width;
-  // mhx_caddr = mhx_base_col + mhx_saddr;
+  mhx_caddr = mhx_base_col + mhx_saddr;
   mhx_saddr += mhx_base_scr;
   mhx_posx = ux;
   mhx_posy = uy;
@@ -287,10 +283,10 @@ void mhx_advance_cursor(uint8_t offset)
     // need to scroll
     if (mhx_posy >= mhx_scr_height) {
       lcopy((long)mhx_base_scr + mhx_scr_width, (long)mhx_base_scr, mhx_scr_width * (mhx_scr_height - 1));
-      // lcopy((long)mhx_base_col24 + mhx_scr_width, (long)mhx_base_col24, mhx_scr_width * (mhx_scr_height - 1));
+      lcopy((long)mhx_base_col + mhx_scr_width, (long)mhx_base_col, mhx_scr_width * (mhx_scr_height - 1));
       // need to clear the last line
       lfill((long)mhx_base_scr + mhx_scr_width * (mhx_scr_height - 1), ' ', mhx_scr_width);
-      // lfill((long)mhx_base_col24 + mhx_scr_width * (mhx_scr_height - 1), mhx_curattr, mhx_scr_width);
+      lfill((long)mhx_base_col + mhx_scr_width * (mhx_scr_height - 1), mhx_curattr & MHX_A_COLORMASK, mhx_scr_width);
       mhx_saddr -= mhx_scr_width;
       mhx_caddr -= mhx_scr_width;
       mhx_posy--;
@@ -302,8 +298,8 @@ void mhx_write(char *text, uint8_t attr)
 {
   while (*text != MHX_C_EOS) {
     POKE((void *)mhx_saddr, mhx_ascii2screen(*text, MHX_C_DEFAULT) | (attr & MHX_A_INVERT));
-    // if (!(attr & MHX_A_NOCOLOR))
-    //   POKE((void *)mhx_caddr, attr & MHX_A_COLORMASK);
+    if (!(attr & MHX_A_NOCOLOR))
+      POKE((void *)mhx_caddr, attr & MHX_A_COLORMASK);
     mhx_advance_cursor(1);
     text++;
   }
@@ -434,8 +430,8 @@ void mhx_writef(char *format, ...)
       continue;
     }
     POKE((void *)mhx_saddr, out | (mhx_curattr & MHX_A_INVERT));
-    // if (!(mhx_curattr & MHX_A_NOCOLOR))
-    //   POKE((void *)mhx_caddr, mhx_curattr & MHX_A_COLORMASK);
+    if (!(mhx_curattr & MHX_A_NOCOLOR))
+      POKE((void *)mhx_caddr, mhx_curattr & MHX_A_COLORMASK);
     mhx_advance_cursor(1);
   }
   va_end(args);
@@ -444,8 +440,8 @@ void mhx_writef(char *format, ...)
 void mhx_putch_offset(int8_t offset, uint8_t screencode, uint8_t attr)
 {
   POKE((void *)(mhx_saddr + offset), screencode ^ (attr & MHX_A_INVERT));
-  // if (!(attr & MHX_A_NOCOLOR))
-  //   POKE((void *)(mhx_caddr + offset), attr & MHX_A_COLORMASK);
+  if (!(attr & MHX_A_NOCOLOR))
+    POKE((void *)(mhx_caddr + offset), attr & MHX_A_COLORMASK);
   if (!offset)
     mhx_advance_cursor(1);
 }

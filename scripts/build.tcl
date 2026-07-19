@@ -37,6 +37,7 @@ proc read_rm_sources {} {
    read_vhdl -vhdl2008 "$root/src/chargen_rom.vhd"
    read_vhdl -vhdl2008 "$root/src/vdp.vhd"
    read_vhdl -vhdl2008 "$root/src/screen_ram.vhd"
+   read_vhdl -vhdl2008 "$root/src/color_ram.vhd"
    read_vhdl -vhdl2008 "$root/src/sd_spi_ctrl.vhd"
    read_vhdl -vhdl2008 "$root/src/c64kbd_to_matrix.vhd"
    read_vhdl -vhdl2008 "$root/src/kbd_ctrl.vhd"

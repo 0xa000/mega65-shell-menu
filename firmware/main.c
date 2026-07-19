@@ -37,7 +37,6 @@ int main(void)
 {
     VID_BG     = 0;
     VID_BORDER = 0;
-    VID_TEXT   = 1;
 
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
@@ -66,13 +65,16 @@ int main(void)
         fat32_closedir(&dir);
     }
 
-    const uint32_t first_data_sector = fs.start_sector + fs.num_reserved_sectors + fs.num_fats * fs.fat_size;
-
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
+
+    mhx_set_xy(0, 0);
+    mhx_write("MEGA65 core loader (experimental)", MHX_A_WHITE);
+
+
     for (unsigned i = 0; i < num_files; ++i)
     {
-        mhx_set_xy(0, i);
-        mhx_write(files[i].name, (i == 0) ? MHX_A_INVERT : 0);
+        mhx_set_xy(0, 2 + i);
+        mhx_write(files[i].name, (i == 0) ? (MHX_A_WHITE | MHX_A_INVERT) : MHX_A_WHITE);
     }
 
     unsigned int selected = 0;
@@ -115,10 +117,10 @@ int main(void)
 
         if (new_selected != selected)
         {
-            mhx_set_xy(0, selected);
-            mhx_write(files[selected].name, 0);
-            mhx_set_xy(0, new_selected);
-            mhx_write(files[new_selected].name, MHX_A_INVERT);
+            mhx_set_xy(0, 2 + selected);
+            mhx_write(files[selected].name, MHX_A_WHITE);
+            mhx_set_xy(0, 2 + new_selected);
+            mhx_write(files[new_selected].name, MHX_A_WHITE | MHX_A_INVERT);
             selected = new_selected;
         }
     }
