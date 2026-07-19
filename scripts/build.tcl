@@ -1,8 +1,8 @@
 # PicoRV32 menu RM — DFX build script (child of the M2M Wukong thin shell).
 #
-# Links the PicoRV32 SoC RM against the already-locked static checkpoint from
-# MiSTer2MEGA65/CORE/build-wukong-dfx/static_locked.dcp.  Follows the same
-# stage-based pattern as MiSTer2MEGA65/CORE/wukong-dfx-build.tcl.
+# Links the PicoRV32 SoC RM against the already-locked static checkpoint of
+# the mega65-shell repo (boundary v5).  Override with STATIC_LOCKED=<path>
+# after the stage argument for a different static.
 #
 # Usage (run from picorv32-menu/ or via the Makefile):
 #   vivado -mode batch -source scripts/build.tcl -tclargs rm_elab
@@ -15,11 +15,16 @@ set part xc7a100tfgg676-2
 set script_dir  [file dirname [file normalize [info script]]]
 set root        [file normalize "$script_dir/.."]
 set build_dir   [file normalize "$root/build"]
-set static_locked [file normalize "$root/../MiSTer2MEGA65/CORE/build-wukong-dfx/static_locked.dcp"]
+set static_locked [file normalize "$root/../mega65-shell/build/wukong/static_locked.dcp"]
 set picorv32_v  [file normalize "$root/ext/picorv32/picorv32.v"]
 
 set stage "rm_elab"
 if { $argc > 0 } { set stage [lindex $argv 0] }
+foreach a [lrange $argv 1 end] {
+   if { [regexp {^STATIC_LOCKED=(.*)$} $a -> v] } {
+      set static_locked [file normalize $v]
+   }
+}
 
 file mkdir $build_dir
 
@@ -81,7 +86,7 @@ if { $stage == "rm_synth" } {
 if { $stage == "impl" } {
    if { ![file exists $static_locked] } {
       puts "ERROR: static_locked.dcp not found at $static_locked"
-      puts "       Run the M2M Wukong DFX link_a stage first."
+      puts "       Run the mega65-shell link stage first (make BOARD=wukong link)."
       exit 1
    }
    open_checkpoint $static_locked
