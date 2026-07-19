@@ -135,8 +135,16 @@ if { $stage == "verify" } {
 # micro-SD). Links against the mega65-shell R6 static.
 # ---------------------------------------------------------------------------
 if { $stage == "rm_synth_r6" } {
+   # UART_BOOT=false bakes the current build/firmware_pkg.vhd image in and
+   # drops the serial bootloader (tester/release builds: the menu partial
+   # must come alive without a host attached)
+   set uart_boot true
+   foreach a [lrange $argv 1 end] {
+      if { [regexp {^UART_BOOT=(.*)$} $a -> v] } { set uart_boot $v }
+   }
    read_rm_sources
-   synth_design -top rm_top_r6 -part $part_r6 -mode out_of_context
+   synth_design -top rm_top_r6 -part $part_r6 -mode out_of_context \
+      -generic G_UART_BOOT=$uart_boot
    write_checkpoint -force "$build_dir/rm_picorv32_r6_synth.dcp"
    report_utilization -file "$build_dir/rm_picorv32_r6_synth_util.rpt"
    puts "== R6 RM synthesis OK — $build_dir/rm_picorv32_r6_synth.dcp =="

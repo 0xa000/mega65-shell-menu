@@ -14,7 +14,7 @@
 --     to the same safe values the shell parks them at while dark
 --
 -- The CPU runs on sys_clk_i (100 MHz); video runs on hdmi_clk_i (74.25 MHz).
--- UART_BOOT => true: CPU held in reset until firmware uploaded via
+-- G_UART_BOOT (default true): CPU held in reset until firmware uploaded via
 -- 'make upload'. Firmware is unchanged from the Wukong build (the keyboard
 -- register interface is matrix-compatible).
 ----------------------------------------------------------------------------------
@@ -24,6 +24,13 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity rm_top_r6 is
+generic (
+   -- true: CPU held in reset until firmware is uploaded over UART (bench
+   -- dev loop). false: CPU boots from the baked-in firmware_pkg image —
+   -- required for tester/release builds, where the menu partial must come
+   -- alive without a host attached.
+   G_UART_BOOT : boolean := true
+);
 port (
    sys_clk_i               : in    std_logic;
    sys_pps_i               : in    std_logic;
@@ -254,7 +261,7 @@ begin
 
    i_soc : entity work.picosoc_top
    generic map (
-      UART_BOOT => true
+      UART_BOOT => G_UART_BOOT
    )
    port map (
       clk          => sys_clk_i,
