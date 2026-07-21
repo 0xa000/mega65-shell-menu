@@ -307,3 +307,73 @@ int fat32_readdir(fat32_dir_t * dir, fat32_dir_entry_t * entry)
 void fat32_closedir(fat32_dir_t * dir)
 {
 }
+
+// Look up the successor of a cluster in the FAT (one SD read per call —
+// fine for sequential streaming, one lookup per 32 sectors at spc=64).
+// Returns the raw 28-bit entry; >= 0x0ffffff8 marks end of chain.
+static uint32_t fat32_next_cluster(fat32_fs_t * fs, uint32_t cluster)
+{
+    const uint32_t fat_sector = fs->start_sector + fs->num_reserved_sectors
+                              + (cluster >> 7);
+    sd_read(fat_sector);
+    while (sd_busy());
+    if (sd_err())
+        return 0;   // 0 is never a valid data cluster: caller treats as error
+
+    return get_word((cluster & 127) * 4) & 0x0fffffff;
+}
+
+int fat32_open(fat32_fs_t * fs, uint32_t first_cluster, uint32_t size,
+               fat32_file_t * file)
+{
+    if (fs == NULL || file == NULL || first_cluster < 2)
+        return -1;
+
+    file->fs                = fs;
+    file->cluster           = first_cluster;
+    file->sector_in_cluster = 0;
+    file->remaining         = size;
+
+    return 0;
+}
+
+int fat32_read_sector(fat32_file_t * file, uint8_t * dst)
+{
+    if (file == NULL || file->fs == NULL || dst == NULL)
+        return -1;
+
+    if (file->remaining == 0)
+        return 0;
+
+    fat32_fs_t *fs = file->fs;
+
+    if (file->sector_in_cluster >= fs->sectors_per_cluster)
+    {
+        const uint32_t next = fat32_next_cluster(fs, file->cluster);
+        if (next < 2 || next >= 0x0ffffff8)
+            return -2;
+        file->cluster           = next;
+        file->sector_in_cluster = 0;
+    }
+
+    const uint32_t first_data_sector = fs->start_sector
+                                     + fs->num_reserved_sectors
+                                     + fs->num_fats * fs->fat_size;
+    const uint32_t sector = first_data_sector
+                          + (file->cluster - 2) * fs->sectors_per_cluster
+                          + file->sector_in_cluster;
+
+    sd_read(sector);
+    while (sd_busy());
+    if (sd_err())
+        return -3;
+
+    const unsigned n = file->remaining < 512 ? file->remaining : 512;
+    for (unsigned i = 0; i < n; ++i)
+        dst[i] = SD_BUF[i];
+
+    file->sector_in_cluster++;
+    file->remaining -= n;
+
+    return (int)n;
+}

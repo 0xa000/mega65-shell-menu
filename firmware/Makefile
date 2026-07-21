@@ -12,7 +12,7 @@ CFLAGS  = -march=$(ARCH) -mabi=ilp32 -O1 -ffreestanding -nostdlib \
 LDFLAGS = -march=$(ARCH) -mabi=ilp32 -T sections.lds -nostdlib -Wl,--gc-sections
 
 BUILD  ?= ../build
-OBJS    = start.o mhexes.o fat32.o main.o
+OBJS    = start.o mhexes.o fat32.o progress.o flash.o main.o
 DEPS    = $(OBJS:.o=.d)
 
 .PHONY: all clean

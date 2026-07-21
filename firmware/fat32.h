@@ -51,6 +51,22 @@ int fat32_readdir(fat32_dir_t * dir, fat32_dir_entry_t * entry);
 
 void fat32_closedir(fat32_dir_t * dir);
 
+typedef struct fat32_file_s
+{
+    fat32_fs_t *fs;
+    uint32_t cluster;
+    uint32_t sector_in_cluster;
+    uint32_t remaining;
+} fat32_file_t;
+
+int fat32_open(fat32_fs_t * fs, uint32_t first_cluster, uint32_t size,
+               fat32_file_t * file);
+
+int fat32_read_sector(fat32_file_t * file, uint8_t * dst);
+// reads the next 512-byte sector of the file into dst
+// returns the number of file bytes in dst (512, or less for the final
+// sector — the tail of dst is NOT cleared), 0 at end of file, <0 on error
+
 void fat32_print_partition_table(void);
 
 #endif // FAT32
