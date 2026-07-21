@@ -51,7 +51,10 @@ entity picosoc_top is
   generic (
     CLK_HZ    : natural := 100_000_000;
     BAUD      : natural := 2_000_000;
-    UART_BOOT : boolean := true
+    UART_BOOT : boolean := true;
+    -- false: S25FL128L/256L controller (Wukong); true: S25FL128S/256S/512S
+    -- (MEGA65 R3-R6 flash). Same MMIO map; firmware detects geometry at init.
+    QSPI_FLASH_S : boolean := false
   );
   port (
     clk       : in  std_logic;
@@ -756,24 +759,44 @@ begin
     );
 
   -- -----------------------------------------------------------------------
-  -- QSPI flash controller (0x8004_0000)
+  -- QSPI flash controller (0x8004_0000), board flash family per generic
   -- -----------------------------------------------------------------------
-  i_qspi : entity work.qspi_flash
-    port map (
-      clk        => clk,
-      resetn     => resetn,
-      sel        => sel_qspi,
-      bus_valid  => cpu_mem_valid,
-      bus_addr   => cpu_mem_addr(9 downto 2),
-      bus_wdata  => cpu_mem_wdata,
-      bus_wstrb  => cpu_mem_wstrb,
-      bus_rdata  => qspi_bus_rdata,
-      bus_ready  => qspi_bus_ready,
-      qspi_db    => qspi_db_o,
-      qspi_db_in => qspi_db_i,
-      qspi_db_oe => qspi_db_oe_o,
-      qspi_csn   => qspi_csn_o,
-      qspi_clock => qspi_clk_o
-    );
+  gen_qspi : if QSPI_FLASH_S generate
+    i_qspi : entity work.qspi_flash_s25flxxxs
+      port map (
+        clk        => clk,
+        resetn     => resetn,
+        sel        => sel_qspi,
+        bus_valid  => cpu_mem_valid,
+        bus_addr   => cpu_mem_addr(9 downto 2),
+        bus_wdata  => cpu_mem_wdata,
+        bus_wstrb  => cpu_mem_wstrb,
+        bus_rdata  => qspi_bus_rdata,
+        bus_ready  => qspi_bus_ready,
+        qspi_db    => qspi_db_o,
+        qspi_db_in => qspi_db_i,
+        qspi_db_oe => qspi_db_oe_o,
+        qspi_csn   => qspi_csn_o,
+        qspi_clock => qspi_clk_o
+      );
+  else generate
+    i_qspi : entity work.qspi_flash
+      port map (
+        clk        => clk,
+        resetn     => resetn,
+        sel        => sel_qspi,
+        bus_valid  => cpu_mem_valid,
+        bus_addr   => cpu_mem_addr(9 downto 2),
+        bus_wdata  => cpu_mem_wdata,
+        bus_wstrb  => cpu_mem_wstrb,
+        bus_rdata  => qspi_bus_rdata,
+        bus_ready  => qspi_bus_ready,
+        qspi_db    => qspi_db_o,
+        qspi_db_in => qspi_db_i,
+        qspi_db_oe => qspi_db_oe_o,
+        qspi_csn   => qspi_csn_o,
+        qspi_clock => qspi_clk_o
+      );
+  end generate;
 
 end architecture rtl;

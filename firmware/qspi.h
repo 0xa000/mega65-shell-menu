@@ -51,6 +51,16 @@
 #define QSPI_ACT_ERASE_4K   0x64u
 #define QSPI_ACT_ERASE_32K  0x67u
 #define QSPI_ACT_ERASE_64K  0x68u
+#define QSPI_ACT_ERASE_256K 0x6Au
+
+/* Erase-support mask, QSPI_CTRL bits [11:8] (S-series controller; reads 0
+ * on the L-series controller, which supports 4K/32K/64K). */
+#define QSPI_ERASE_SUP_4K    (1u << 0)
+#define QSPI_ERASE_SUP_32K   (1u << 1)
+#define QSPI_ERASE_SUP_64K   (1u << 2)
+#define QSPI_ERASE_SUP_256K  (1u << 3)
+
+static inline unsigned qspi_erase_support(void) { return (QSPI_CTRL >> 8) & 0xfu; }
 
 static inline int qspi_busy(void)        { return (QSPI_CTRL & QSPI_BUSY)         != 0; }
 static inline int qspi_err(void)         { return (QSPI_CTRL & QSPI_ERR)          != 0; }
@@ -101,6 +111,12 @@ static inline void qspi_erase_64k(unsigned int flash_addr)
 {
     QSPI_ADDR = flash_addr;
     QSPI_CTRL = QSPI_ACT_ERASE_64K;
+}
+
+static inline void qspi_erase_256k(unsigned int flash_addr)
+{
+    QSPI_ADDR = flash_addr;
+    QSPI_CTRL = QSPI_ACT_ERASE_256K;
 }
 
 #endif /* QSPI_H */

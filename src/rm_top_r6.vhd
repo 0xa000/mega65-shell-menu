@@ -261,7 +261,8 @@ begin
 
    i_soc : entity work.picosoc_top
    generic map (
-      UART_BOOT => G_UART_BOOT
+      UART_BOOT    => G_UART_BOOT,
+      QSPI_FLASH_S => true   -- R6 carries S25FL512S (S-series, 64 MB)
    )
    port map (
       clk          => sys_clk_i,

@@ -30,7 +30,7 @@
 #define BTN_REG (*(volatile unsigned int *)0x80000004u)
 
 #define MAX_NUM_FILES 10
-#define MAX_ENTRIES   (MAX_NUM_FILES + FLASH_NUM_SLOTS)
+#define MAX_ENTRIES   (MAX_NUM_FILES + FLASH_MAX_SLOTS)
 
 #define ROW_DIAG 23
 #define ROW_MSG  24
@@ -72,7 +72,7 @@ static void scan_flash_slot(entry_t *e, unsigned slot)
     unsigned timeout = 1000000;
     while (qspi_busy() && --timeout) {}
 
-    qspi_read(slot * FLASH_SLOT_SIZE);
+    qspi_read(slot * flash_slot_size);
     while (qspi_busy() && --timeout) {}
 
     volatile unsigned char *h = (volatile unsigned char *)QSPI_BUF;
@@ -134,6 +134,8 @@ int main(void)
     entry_t entries[MAX_ENTRIES];
     fat32_fs_t fs;
 
+    flash_geometry_init();
+
     for (;;)   /* rebuilt after every flash operation */
     {
         VID_BORDER = 0;
@@ -143,7 +145,7 @@ int main(void)
 
         /* Slot 0 is the boot image (normally the shell + this menu); it is
          * listed so it can be flashed/erased for cold-boot experiments. */
-        for (unsigned slot = 0; slot < FLASH_NUM_SLOTS; ++slot)
+        for (unsigned slot = 0; slot < flash_num_slots; ++slot)
             scan_flash_slot(&entries[num_entries++], slot);
         const unsigned num_flash = num_entries;
 
@@ -221,7 +223,7 @@ int main(void)
                     if (e->bootable)
                     {
                         const int rc = shell_desc_boot_flash(
-                            e->slot * FLASH_SLOT_SIZE);
+                            e->slot * flash_slot_size);
                         /* Only reached if the shell refused the descriptor:
                          * on success the whole FPGA reloads from flash. */
                         mhx_set_xy(0, ROW_MSG);
@@ -234,11 +236,19 @@ int main(void)
                 {
                     if (!sd_ok)
                         break;
-                    message("flash to slot? (0-3, other cancels)");
+                    mhx_set_xy(0, ROW_MSG);
+                    mhx_writef("flash to slot? (%c-%c, other cancels)",
+                               flash_slot0_locked ? '1' : '0',
+                               (char)('0' + flash_num_slots - 1));
                     mhx_getkeycode(0);
                     const uint8_t k = mhx_lastkey.code.key;
                     if (k == '0')
                     {
+                        if (flash_slot0_locked)
+                        {
+                            message("slot 0 is the factory core - locked");
+                            break;
+                        }
                         message("slot 0 is the boot image! 0 = confirm");
                         mhx_getkeycode(0);
                         if (mhx_lastkey.code.key != '0')
@@ -247,7 +257,7 @@ int main(void)
                             break;
                         }
                     }
-                    if (k >= '0' && k <= '3')
+                    if (k >= '0' && k < '0' + flash_num_slots)
                     {
                         const int rc = flash_write_cor(&fs, e->first_cluster,
                                                        e->size, k - '0');
@@ -284,6 +294,11 @@ int main(void)
                 {
                     if (e->slot == 0)
                     {
+                        if (flash_slot0_locked)
+                        {
+                            message("slot 0 is the factory core - locked");
+                            break;
+                        }
                         message("slot 0 is the boot image! 0 = confirm");
                         mhx_getkeycode(0);
                         if (mhx_lastkey.code.key != '0')

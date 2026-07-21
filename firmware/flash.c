@@ -8,6 +8,32 @@ const char cor_magic[16] = {
     'M','E','G','A','6','5','B','I','T','S','T','R','E','A','M','0'
 };
 
+unsigned flash_slot_mb     = 4;
+unsigned flash_num_slots   = 4;
+uint32_t flash_slot_size   = 0x400000u;
+unsigned flash_slot0_locked = 0;
+
+void flash_geometry_init(void)
+{
+    unsigned timeout = 10000000;
+    while (qspi_busy() && --timeout) {}
+
+    /* JEDEC device byte 0x60 = L-series (Wukong, 4 MB slots); the S-series
+     * chips on MEGA65 boards follow the megaflash 8 MB slot convention. */
+    const unsigned id = QSPI_ID;
+    const unsigned size_mb = id >> 24;
+    if (!timeout || !size_mb)
+        return;   /* init failed/rejected: keep the defaults for display */
+
+    const int l_series = (((id >> 8) & 0xff) == 0x60);
+    flash_slot_mb      = l_series ? 4 : 8;
+    flash_slot0_locked = !l_series;
+    flash_slot_size    = (uint32_t)flash_slot_mb << 20;
+    flash_num_slots    = size_mb / flash_slot_mb;
+    if (flash_num_slots > FLASH_MAX_SLOTS)
+        flash_num_slots = FLASH_MAX_SLOTS;
+}
+
 #define PRG_YPOS 17   /* progress window at rows 17..20 */
 
 /* Wait out the controller; returns 0 iff the action completed clean. */
@@ -21,22 +47,30 @@ static int qspi_wait(void)
 static void flash_fail(void)
 {
     VID_BORDER = PRG_C_ERROR;
-    prg_set_area(0, FLASH_SLOT_MB * 16, 'E' | MHX_A_INVERT, PRG_C_ERROR);
+    prg_set_area(0, flash_slot_mb * 16, 'E' | MHX_A_INVERT, PRG_C_ERROR);
 }
 
-/* Top-down erase pass over the whole slot (64 KB blocks), border flashing
- * light red per block like megaflash. */
+/* Top-down erase pass over the whole slot, border flashing light red per
+ * block like megaflash. Uses the largest erase the chip supports: 256 KB
+ * on uniform-sector S-series chips (the S25FL512S knows nothing smaller),
+ * 64 KB otherwise. */
 static int erase_pass(unsigned slot)
 {
     prg_start(PRG_DIR_DOWN, '*' | MHX_A_INVERT, PRG_C_ERASE,
               " Erasing Slot ", MHX_A_WHITE);
 
-    for (unsigned b = FLASH_SLOT_SIZE / 0x10000u; b-- > 0; )
+    const int use_256k = (qspi_erase_support() & QSPI_ERASE_SUP_256K) != 0;
+    const uint32_t blk = use_256k ? 0x40000u : 0x10000u;
+
+    for (uint32_t rel = flash_slot_size; rel; )
     {
-        const uint32_t rel = (uint32_t)b << 16;
+        rel -= blk;
 
         VID_BORDER = PRG_C_ERASE;
-        qspi_erase_64k(slot * FLASH_SLOT_SIZE + rel);
+        if (use_256k)
+            qspi_erase_256k(slot * flash_slot_size + rel);
+        else
+            qspi_erase_64k(slot * flash_slot_size + rel);
         const int rc = qspi_wait();
         VID_BORDER = 0;
         if (rc)
@@ -73,7 +107,7 @@ static int stream_pass(fat32_fs_t *fs, uint32_t first_cluster, uint32_t size,
             QSPI_BUF[i] = buf[i];
 
         VID_BORDER = border_color;
-        action(slot * FLASH_SLOT_SIZE + off);
+        action(slot * flash_slot_size + off);
         const int rc = qspi_wait();
         VID_BORDER = 0;
         if (rc)
@@ -89,26 +123,26 @@ static void qspi_action_verify(unsigned int addr)  { qspi_verify(addr); }
 
 int flash_erase_slot(unsigned slot)
 {
-    if (slot >= FLASH_NUM_SLOTS)
+    if (slot >= flash_num_slots || (slot == 0 && flash_slot0_locked))
         return -1;
 
-    prg_init(FLASH_SLOT_MB, PRG_YPOS, '-', " Erase Slot ", MHX_A_WHITE);
+    prg_init(flash_slot_mb, PRG_YPOS, '-', " Erase Slot ", MHX_A_WHITE);
 
     if (erase_pass(slot)) {
         flash_fail();
         return -2;
     }
 
-    prg_set_area(0, FLASH_SLOT_MB * 16, '*' | MHX_A_INVERT, PRG_C_DONE);
+    prg_set_area(0, flash_slot_mb * 16, '*' | MHX_A_INVERT, PRG_C_DONE);
     return 0;
 }
 
 int flash_write_cor(fat32_fs_t *fs, uint32_t first_cluster, uint32_t size,
                     unsigned slot)
 {
-    if (slot >= FLASH_NUM_SLOTS)
+    if (slot >= flash_num_slots || (slot == 0 && flash_slot0_locked))
         return -1;
-    if (size <= 512 || size > FLASH_SLOT_SIZE)
+    if (size <= 512 || size > flash_slot_size)
         return -10;
 
     /* Peek the first sector: only accept .cor images. */
@@ -123,7 +157,7 @@ int flash_write_cor(fat32_fs_t *fs, uint32_t first_cluster, uint32_t size,
                 return -11;
     }
 
-    prg_init(FLASH_SLOT_MB, PRG_YPOS, '-', " Flash Core ", MHX_A_WHITE);
+    prg_init(flash_slot_mb, PRG_YPOS, '-', " Flash Core ", MHX_A_WHITE);
 
     if (erase_pass(slot)) {
         flash_fail();
@@ -146,6 +180,6 @@ int flash_write_cor(fat32_fs_t *fs, uint32_t first_cluster, uint32_t size,
         return -30;
     }
 
-    prg_set_area(0, FLASH_SLOT_MB * 16, '*' | MHX_A_INVERT, PRG_C_DONE);
+    prg_set_area(0, flash_slot_mb * 16, '*' | MHX_A_INVERT, PRG_C_DONE);
     return 0;
 }

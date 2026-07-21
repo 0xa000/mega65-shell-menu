@@ -57,6 +57,7 @@ proc read_rm_sources {} {
    read_vhdl -vhdl2008 "$root/src/mega65kbd_to_matrix.vhdl"
    read_vhdl -vhdl2008 "$root/src/kbd_ctrl.vhd"
    read_vhdl -vhdl2008 "$root/src/qspi_flash_s25flxxxl.vhdl"
+   read_vhdl -vhdl2008 "$root/src/qspi_flash_s25flxxxs.vhdl"
    read_vhdl -vhdl2008 "$root/src/picosoc_top.vhd"
    read_vhdl -vhdl2008 "$root/src/rm_top.vhd"
    read_vhdl -vhdl2008 "$root/src/rm_top_r6.vhd"
