@@ -36,7 +36,7 @@
 int main(void)
 {
     VID_BG     = 0;
-    VID_BORDER = 0;
+    VID_BORDER = 6;
 
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
