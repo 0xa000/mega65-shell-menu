@@ -653,12 +653,11 @@ begin
 
           when ENABLE_QUAD_MODE_STEP_1 =>
 
-            qspi_tx_buffer(0) <= x"50";
-            write_x1_num_bytes <= 1;
-            read_x1_num_bytes <= 0;
-            transaction_type <= TRANSACTION_X1;
-            post_transaction_state <= ENABLE_QUAD_MODE_STEP_2;
-            dev_state <= TRANSACTION;
+            -- WREN (06h), not 50h: the WRR must program CR1NV, since the
+            -- SPIx4 bitstream needs QE=1 at cold boot; volatile-only QE is
+            -- lost on power-off and bricks master-SPI configuration.
+            post_write_enable_state <= ENABLE_QUAD_MODE_STEP_2;
+            dev_state <= WRITE_ENABLE;
 
           when ENABLE_QUAD_MODE_STEP_2 =>
 
