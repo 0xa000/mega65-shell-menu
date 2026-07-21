@@ -43,6 +43,11 @@ rm_elab: $(BUILD)/firmware_pkg.vhd
 		-source scripts/build.tcl -tclargs rm_elab
 
 # Step 3: out-of-context RM synthesis
+# UART_BOOT=false bakes build/firmware_pkg.vhd in and drops the serial
+# bootloader (release/.cor builds); run `make fw_pkg` first so the baked
+# image is current. Note the variable is not tracked as a dependency —
+# after switching it, force a rebuild (touch build/firmware_pkg.vhd).
+UART_BOOT ?= true
 $(BUILD)/rm_picorv32_synth.dcp: $(BUILD)/firmware_pkg.vhd \
 		src/video_timing.vhd src/types_pkg.vhd src/sync_reg.vhd \
 		src/hdmi_tx_encoder.vhd src/vga_to_hdmi.vhd \
@@ -52,7 +57,7 @@ $(BUILD)/rm_picorv32_synth.dcp: $(BUILD)/firmware_pkg.vhd \
 		src/picosoc_top.vhd src/rm_top.vhd \
 		ext/picorv32/picorv32.v scripts/build.tcl
 	$(VIVADO) $(VIVADO_FLAGS) -log $(BUILD)/rm_synth.log \
-		-source scripts/build.tcl -tclargs rm_synth
+		-source scripts/build.tcl -tclargs rm_synth UART_BOOT=$(UART_BOOT)
 
 rm_synth: $(BUILD)/rm_picorv32_synth.dcp
 
@@ -67,6 +72,21 @@ impl: $(BUILD)/config_picorv32.bit
 verify: $(BUILD)/config_picorv32_routed.dcp
 	$(VIVADO) $(VIVADO_FLAGS) -log $(BUILD)/verify.log \
 		-source scripts/build.tcl -tclargs verify
+
+# Wrap the full config stream in a MEGA65 .cor header for the flash-slot
+# menu. Meant for baked builds: make cor  (= fw_pkg + full UART_BOOT=false
+# rebuild + wrap). The .bin (raw config words) is the payload — the config
+# engine skips everything before the sync word, so the header just rides
+# in front.
+COR_NAME    ?= MEGA65 DFX MENU
+COR_VERSION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+cor:
+	$(MAKE) fw_pkg
+	touch $(BUILD)/firmware_pkg.vhd
+	$(MAKE) impl UART_BOOT=false
+	python3 scripts/mk_cor.py --name "$(COR_NAME)" --version "$(COR_VERSION)" \
+		$(BUILD)/config_picorv32.bin $(BUILD)/menu.cor
+	@echo "== $(BUILD)/menu.cor =="
 
 # Program the full DFX bitstream via JTAG (shell + RM baked together).
 # Normal dev workflow: make impl → make prog_full → make upload (repeat upload).
