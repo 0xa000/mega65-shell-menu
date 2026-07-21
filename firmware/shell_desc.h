@@ -52,6 +52,7 @@
 
 #define DESC_MODE_RAW   0x00u
 #define DESC_MODE_CHAIN 0x10u
+#define DESC_MODE_FLASH 0x20u   /* IPROG warm-boot from QSPI flash */
 
 static inline int shell_desc_busy(void) { return (DESC_CTRL & DESC_BUSY) != 0; }
 
@@ -90,6 +91,16 @@ static inline int shell_desc_load_file(unsigned partition_slot,
 {
     return shell_desc_load(DESC_MODE_CHAIN | (partition_slot & 0x0fu),
                            first_cluster, size);
+}
+
+/* Boot the FULL bitstream at a QSPI flash byte address (slot base) via
+ * IPROG warm-boot: the shell plays WBSTAR/IPROG into the ICAP and the
+ * config engine reloads the whole FPGA from flash. On success this never
+ * returns — the fabric (this core included) is replaced. A return means
+ * the shell refused the descriptor (diag code, e.g. 0x8F). */
+static inline int shell_desc_boot_flash(uint32_t flash_addr)
+{
+    return shell_desc_load(DESC_MODE_FLASH, flash_addr, 0);
 }
 
 #endif /* SHELL_DESC_H */

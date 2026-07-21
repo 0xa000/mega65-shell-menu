@@ -219,7 +219,14 @@ int main(void)
                 if (e->is_flash)
                 {
                     if (e->bootable)
-                        message("flash boot: shell doorbell pending");
+                    {
+                        const int rc = shell_desc_boot_flash(
+                            e->slot * FLASH_SLOT_SIZE);
+                        /* Only reached if the shell refused the descriptor:
+                         * on success the whole FPGA reloads from flash. */
+                        mhx_set_xy(0, ROW_MSG);
+                        mhx_writef("flash boot refused: code %02x", rc);
+                    }
                     else
                         message("no core in this slot");
                 }
