@@ -30,7 +30,7 @@
 #define BTN_REG (*(volatile unsigned int *)0x80000004u)
 
 #define MAX_NUM_FILES 10
-#define MAX_ENTRIES   (MAX_NUM_FILES + FLASH_NUM_SLOTS - 1)
+#define MAX_ENTRIES   (MAX_NUM_FILES + FLASH_NUM_SLOTS)
 
 #define ROW_DIAG 23
 #define ROW_MSG  24
@@ -141,7 +141,9 @@ int main(void)
 
         unsigned num_entries = 0;
 
-        for (unsigned slot = 1; slot < FLASH_NUM_SLOTS; ++slot)
+        /* Slot 0 is the boot image (normally the shell + this menu); it is
+         * listed so it can be flashed/erased for cold-boot experiments. */
+        for (unsigned slot = 0; slot < FLASH_NUM_SLOTS; ++slot)
             scan_flash_slot(&entries[num_entries++], slot);
         const unsigned num_flash = num_entries;
 
@@ -225,10 +227,20 @@ int main(void)
                 {
                     if (!sd_ok)
                         break;
-                    message("flash to slot? (1-3, other cancels)");
+                    message("flash to slot? (0-3, other cancels)");
                     mhx_getkeycode(0);
                     const uint8_t k = mhx_lastkey.code.key;
-                    if (k >= '1' && k <= '3')
+                    if (k == '0')
+                    {
+                        message("slot 0 is the boot image! 0 = confirm");
+                        mhx_getkeycode(0);
+                        if (mhx_lastkey.code.key != '0')
+                        {
+                            message("cancelled                        ");
+                            break;
+                        }
+                    }
+                    if (k >= '0' && k <= '3')
                     {
                         const int rc = flash_write_cor(&fs, e->first_cluster,
                                                        e->size, k - '0');
@@ -263,6 +275,16 @@ int main(void)
             case 'E': case 'e': // erase flash slot
                 if (e->is_flash)
                 {
+                    if (e->slot == 0)
+                    {
+                        message("slot 0 is the boot image! 0 = confirm");
+                        mhx_getkeycode(0);
+                        if (mhx_lastkey.code.key != '0')
+                        {
+                            message("cancelled                        ");
+                            break;
+                        }
+                    }
                     const int rc = flash_erase_slot(e->slot);
                     if (rc == 0)
                         message("slot erased - press a key");

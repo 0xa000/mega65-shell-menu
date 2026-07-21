@@ -89,7 +89,7 @@ static void qspi_action_verify(unsigned int addr)  { qspi_verify(addr); }
 
 int flash_erase_slot(unsigned slot)
 {
-    if (slot < 1 || slot >= FLASH_NUM_SLOTS)
+    if (slot >= FLASH_NUM_SLOTS)
         return -1;
 
     prg_init(FLASH_SLOT_MB, PRG_YPOS, '-', " Erase Slot ", MHX_A_WHITE);
@@ -106,7 +106,7 @@ int flash_erase_slot(unsigned slot)
 int flash_write_cor(fat32_fs_t *fs, uint32_t first_cluster, uint32_t size,
                     unsigned slot)
 {
-    if (slot < 1 || slot >= FLASH_NUM_SLOTS)
+    if (slot >= FLASH_NUM_SLOTS)
         return -1;
     if (size <= 512 || size > FLASH_SLOT_SIZE)
         return -10;

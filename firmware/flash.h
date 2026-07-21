@@ -26,12 +26,14 @@
 
 extern const char cor_magic[16];
 
-/* Erase a whole core slot (erase-only progress bar, top-down like
- * megaflash). Returns 0 on success, <0 on error. */
+/* Erase a whole slot (erase-only progress bar, top-down like megaflash).
+ * Slot 0 (the boot image) is allowed — callers must confirm with the
+ * user first. Returns 0 on success, <0 on error. */
 int flash_erase_slot(unsigned slot);
 
-/* Flash a .cor file from SD into a core slot: erase, program, verify,
- * each as its own progress stage. Returns 0 on success, <0 on error:
+/* Flash a .cor file from SD into a slot: erase, program, verify, each as
+ * its own progress stage. Slot 0 (the boot image) is allowed — callers
+ * must confirm with the user first. Returns 0 on success, <0 on error:
  *   -10 bad size  -11 not a .cor  -1x erase  -2x program  -3x verify */
 int flash_write_cor(fat32_fs_t *fs, uint32_t first_cluster, uint32_t size,
                     unsigned slot);
