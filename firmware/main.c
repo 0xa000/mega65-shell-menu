@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdint.h>
 
 #include "fat32.h"
 #include "mhexes.h"
@@ -6,33 +7,107 @@
 #include "shell_desc.h"
 
 /*
- * LED blink test for the PicoRV32 RM running on sys_clk (100 MHz).
+ * Boot menu: lists loadable cores from two sources —
  *
- * Memory map:
+ *   SD card     *.BIN partials in the FAT32 root, streamed through the
+ *               shell's descriptor loader into the ICAP (replaces this RM)
+ *   QSPI flash  full .cor images in 4 MB slots, booted via IPROG warm-boot
+ *               (pending the shell doorbell — see the megaflash branch plan)
+ *
+ * Memory map (GPIO bank):
  *   0x80000000  LED register  bit[0]=power_led (led0), bit[1]=drive_led (led1)
  *   0x80000004  GPIO input    bit[0]=kb_restore_n (active-low button)
  *
  * The shell inverts active-low for led0/led1, so writing 1 lights the LED.
- * drive_led (bit 1) is held on to prove the CPU is running; power_led
- * (bit 0) blinks at roughly 1 Hz.
  */
 
 #define LED_REG (*(volatile unsigned int *)0x80000000u)
 #define BTN_REG (*(volatile unsigned int *)0x80000004u)
 
-// /* At 100 MHz, PicoRV32 + 1-cycle BRAM: the compiled delay loop is 3 compressed
-//  * instructions × 2 cycles/fetch = 6 cycles per iteration.
-//  * delay(6000000) ≈ 36 M cycles = 0.36 s per toggle → ~1.4 Hz blink.
-//  * Adjust DELAY_TICKS if the observed rate differs. */
-// #define DELAY_TICKS 6000000u
-
 #define MAX_NUM_FILES 10
 
-// static void delay(unsigned n)
-// {
-//     while (n--)
-//         __asm__ volatile ("nop");
-// }
+/* Wukong: 16 MB S25FL128L, A100T bitstream ~3.8 MB -> 4 MB slots.
+ * Slot 0 holds the DFX shell (factory image); 1..3 are core slots. */
+#define FLASH_SLOT_SIZE  0x400000u
+#define FLASH_NUM_SLOTS  4u
+
+/* .cor header offsets (megaflash conventions, mf_selectcore.h) */
+#define COREHDR_MAGIC 0x00u
+#define COREHDR_NAME  0x10u
+
+typedef struct {
+    char     label[40];
+    uint8_t  is_flash;      /* 1 = flash slot, 0 = SD partial */
+    uint8_t  bootable;      /* flash only: slot holds a .cor image */
+    uint8_t  slot;
+    uint32_t first_cluster; /* SD only */
+    uint32_t size;          /* SD only */
+} entry_t;
+
+static const char cor_magic[16] = {
+    'M','E','G','A','6','5','B','I','T','S','T','R','E','A','M','0'
+};
+
+static char *append(char *p, const char *s)
+{
+    while (*s)
+        *p++ = *s++;
+    return p;
+}
+
+/* Read the 512-byte header at the slot base and label the entry with the
+ * core name, "(empty)" (erased flash) or "(no core header)". */
+static void scan_flash_slot(entry_t *e, unsigned slot)
+{
+    e->is_flash = 1;
+    e->bootable = 0;
+    e->slot     = (uint8_t)slot;
+
+    char *p = e->label;
+    *p++ = (char)('0' + slot);
+    *p++ = ':';
+    *p++ = ' ';
+
+    qspi_read(slot * FLASH_SLOT_SIZE);
+    unsigned timeout = 1000000;
+    while (qspi_busy() && --timeout) {}
+
+    volatile unsigned char *h = (volatile unsigned char *)QSPI_BUF;
+
+    if (!timeout || qspi_err()) {
+        p = append(p, "(read error)");
+    } else {
+        int is_cor = 1;
+        for (unsigned i = 0; i < sizeof cor_magic; ++i)
+            if (h[COREHDR_MAGIC + i] != (unsigned char)cor_magic[i]) {
+                is_cor = 0;
+                break;
+            }
+
+        if (is_cor) {
+            unsigned n = 32;
+            while (n && (h[COREHDR_NAME + n - 1] == ' ' ||
+                         h[COREHDR_NAME + n - 1] == '\0'))
+                n--;
+            for (unsigned i = 0; i < n; ++i) {
+                unsigned char c = h[COREHDR_NAME + i];
+                *p++ = (c >= 0x20 && c < 0x7f) ? (char)c : ' ';
+            }
+            e->bootable = 1;
+        } else if (h[0] == 0xff) {
+            p = append(p, "(empty)");
+        } else {
+            p = append(p, "(no core header)");
+        }
+    }
+    *p = '\0';
+}
+
+/* SD entries at rows 2.., flash entries below them after one blank row. */
+static unsigned entry_row(unsigned idx, unsigned num_files)
+{
+    return (idx < num_files) ? 2 + idx : 3 + idx;
+}
 
 int main(void)
 {
@@ -41,39 +116,56 @@ int main(void)
 
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
-    unsigned int num_files = 0;
-    fat32_dir_entry_t files[MAX_NUM_FILES];
+    entry_t entries[MAX_NUM_FILES + FLASH_NUM_SLOTS - 1];
+    unsigned num_files = 0;
+    unsigned num_entries = 0;
 
     fat32_fs_t fs;
-    if (fat32_auto_mount(&fs) == 0)
+    int sd_ok = (fat32_auto_mount(&fs) == 0);
+    if (sd_ok)
     {
         fat32_dir_t dir;
         if (fat32_opendir(&fs, "/", &dir) == 0)
         {
-            unsigned int i = 0;
-            while (i < MAX_NUM_FILES)
+            fat32_dir_entry_t de;
+            while (num_files < MAX_NUM_FILES)
             {
-                if (fat32_readdir(&dir, &files[i]) != 1)
+                if (fat32_readdir(&dir, &de) != 1)
                     break;
-                if (files[i].name[9] != 'B' || files[i].name[10] != 'I' || files[i].name[11] != 'N')
+                if (de.name[9] != 'B' || de.name[10] != 'I' || de.name[11] != 'N')
                     continue;
-                files[i].name[8] = '\0';
-                i++;
-            }
-            num_files = i;
-        }
 
-        fat32_closedir(&dir);
+                entry_t *e = &entries[num_files];
+                e->is_flash      = 0;
+                e->bootable      = 0;
+                e->first_cluster = de.first_cluster;
+                e->size          = de.size;
+                for (unsigned i = 0; i < 8; ++i)
+                    e->label[i] = de.name[i];
+                e->label[8] = '\0';
+                num_files++;
+            }
+            fat32_closedir(&dir);
+        }
     }
+    num_entries = num_files;
+
+    for (unsigned slot = 1; slot < FLASH_NUM_SLOTS; ++slot)
+        scan_flash_slot(&entries[num_entries++], slot);
 
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
     mhx_set_xy(0, 0);
     mhx_write("MEGA65 core loader (experimental)", MHX_A_WHITE);
 
+    if (!sd_ok)
+    {
+        mhx_set_xy(0, 24);
+        mhx_write("no sd card / not fat32", MHX_A_WHITE);
+    }
+
     /* QSPI bring-up diagnostic: the controller auto-inits at RM reset; show
-     * the outcome plus the raw JEDEC ID (valid even if the chip was rejected).
-     * Bounded wait in case a future action leaves the FSM polling forever. */
+     * the outcome plus the raw JEDEC ID (valid even if the chip was rejected). */
     {
         unsigned int timeout = 1000000;
         while (qspi_busy() && --timeout) {}
@@ -84,11 +176,11 @@ int main(void)
                    id & 0xff, (id >> 8) & 0xff, (id >> 16) & 0xff, id >> 24);
     }
 
-
-    for (unsigned i = 0; i < num_files; ++i)
+    for (unsigned i = 0; i < num_entries; ++i)
     {
-        mhx_set_xy(0, 2 + i);
-        mhx_write(files[i].name, (i == 0) ? (MHX_A_WHITE | MHX_A_INVERT) : MHX_A_WHITE);
+        mhx_set_xy(0, entry_row(i, num_files));
+        mhx_write(entries[i].label,
+                  (i == 0) ? (MHX_A_WHITE | MHX_A_INVERT) : MHX_A_WHITE);
     }
 
     unsigned int selected = 0;
@@ -102,26 +194,36 @@ int main(void)
         {
         case 0x0d: // ENTER
         {
-            const int rc = shell_desc_load_file(fs.partition + 1,
-                                                files[selected].first_cluster,
-                                                files[selected].size);
-            /* Only reached if the load failed BEFORE bitstream data hit
-             * the ICAP (no card, bad file, ...): this core is still
-             * alive. On success we are reconfigured away mid-call. */
+            entry_t *e = &entries[selected];
             mhx_set_xy(0, 24);
-            mhx_writef("load failed: code %02x", rc);
+            if (e->is_flash)
+            {
+                if (e->bootable)
+                    mhx_write("flash boot: shell doorbell pending", MHX_A_WHITE);
+                else
+                    mhx_write("no core in this slot              ", MHX_A_WHITE);
+            }
+            else
+            {
+                const int rc = shell_desc_load_file(fs.partition + 1,
+                                                    e->first_cluster, e->size);
+                /* Only reached if the load failed BEFORE bitstream data hit
+                 * the ICAP (no card, bad file, ...): this core is still
+                 * alive. On success we are reconfigured away mid-call. */
+                mhx_writef("load failed: code %02x", rc);
+            }
             break;
         }
         case 0x1d: // CRSR-RIGHT
         case 0x11: // CRSR-DOWN
           new_selected++;
-          if (new_selected >= num_files)
+          if (new_selected >= num_entries)
             new_selected = 0;
           break;
         case 0x9d: // CRSR-LEFT
         case 0x91: // CRSR-UP
           if (new_selected == 0)
-            new_selected = num_files - 1;
+            new_selected = num_entries - 1;
           else
             new_selected--;
           break;
@@ -131,21 +233,13 @@ int main(void)
 
         if (new_selected != selected)
         {
-            mhx_set_xy(0, 2 + selected);
-            mhx_write(files[selected].name, MHX_A_WHITE);
-            mhx_set_xy(0, 2 + new_selected);
-            mhx_write(files[new_selected].name, MHX_A_WHITE | MHX_A_INVERT);
+            mhx_set_xy(0, entry_row(selected, num_files));
+            mhx_write(entries[selected].label, MHX_A_WHITE);
+            mhx_set_xy(0, entry_row(new_selected, num_files));
+            mhx_write(entries[new_selected].label, MHX_A_WHITE | MHX_A_INVERT);
             selected = new_selected;
         }
     }
-
-    // unsigned state = 0;
-    // for (;;) {
-    //     /* bit 1 (drive_led) always on; bit 0 (power_led) toggles */
-    //     LED_REG = (state & 1u) | 2u;
-    //     delay(DELAY_TICKS);
-    //     state++;
-    // }
 
     return 0;
 }
