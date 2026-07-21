@@ -68,13 +68,18 @@ static void scan_flash_slot(entry_t *e, unsigned slot)
     *p++ = ':';
     *p++ = ' ';
 
-    qspi_read(slot * FLASH_SLOT_SIZE);
+    /* An action strobed while the controller is busy is silently dropped —
+     * in a baked-firmware build the CPU can get here while the reset-time
+     * auto-init is still running, so wait it out before strobing the read. */
     unsigned timeout = 1000000;
+    while (qspi_busy() && --timeout) {}
+
+    qspi_read(slot * FLASH_SLOT_SIZE);
     while (qspi_busy() && --timeout) {}
 
     volatile unsigned char *h = (volatile unsigned char *)QSPI_BUF;
 
-    if (!timeout || qspi_err()) {
+    if (!timeout || qspi_err() || qspi_uninit_err()) {
         p = append(p, "(read error)");
     } else {
         int is_cor = 1;
@@ -103,10 +108,10 @@ static void scan_flash_slot(entry_t *e, unsigned slot)
     *p = '\0';
 }
 
-/* SD entries at rows 2.., flash entries below them after one blank row. */
-static unsigned entry_row(unsigned idx, unsigned num_files)
+/* Flash slots at rows 2.., SD entries below them after one blank row. */
+static unsigned entry_row(unsigned idx, unsigned num_flash)
 {
-    return (idx < num_files) ? 2 + idx : 3 + idx;
+    return (idx < num_flash) ? 2 + idx : 3 + idx;
 }
 
 int main(void)
@@ -117,8 +122,11 @@ int main(void)
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
     entry_t entries[MAX_NUM_FILES + FLASH_NUM_SLOTS - 1];
-    unsigned num_files = 0;
     unsigned num_entries = 0;
+
+    for (unsigned slot = 1; slot < FLASH_NUM_SLOTS; ++slot)
+        scan_flash_slot(&entries[num_entries++], slot);
+    const unsigned num_flash = num_entries;
 
     fat32_fs_t fs;
     int sd_ok = (fat32_auto_mount(&fs) == 0);
@@ -128,14 +136,14 @@ int main(void)
         if (fat32_opendir(&fs, "/", &dir) == 0)
         {
             fat32_dir_entry_t de;
-            while (num_files < MAX_NUM_FILES)
+            while (num_entries < num_flash + MAX_NUM_FILES)
             {
                 if (fat32_readdir(&dir, &de) != 1)
                     break;
                 if (de.name[9] != 'B' || de.name[10] != 'I' || de.name[11] != 'N')
                     continue;
 
-                entry_t *e = &entries[num_files];
+                entry_t *e = &entries[num_entries];
                 e->is_flash      = 0;
                 e->bootable      = 0;
                 e->first_cluster = de.first_cluster;
@@ -143,15 +151,11 @@ int main(void)
                 for (unsigned i = 0; i < 8; ++i)
                     e->label[i] = de.name[i];
                 e->label[8] = '\0';
-                num_files++;
+                num_entries++;
             }
             fat32_closedir(&dir);
         }
     }
-    num_entries = num_files;
-
-    for (unsigned slot = 1; slot < FLASH_NUM_SLOTS; ++slot)
-        scan_flash_slot(&entries[num_entries++], slot);
 
     mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
@@ -178,7 +182,7 @@ int main(void)
 
     for (unsigned i = 0; i < num_entries; ++i)
     {
-        mhx_set_xy(0, entry_row(i, num_files));
+        mhx_set_xy(0, entry_row(i, num_flash));
         mhx_write(entries[i].label,
                   (i == 0) ? (MHX_A_WHITE | MHX_A_INVERT) : MHX_A_WHITE);
     }
@@ -233,9 +237,9 @@ int main(void)
 
         if (new_selected != selected)
         {
-            mhx_set_xy(0, entry_row(selected, num_files));
+            mhx_set_xy(0, entry_row(selected, num_flash));
             mhx_write(entries[selected].label, MHX_A_WHITE);
-            mhx_set_xy(0, entry_row(new_selected, num_files));
+            mhx_set_xy(0, entry_row(new_selected, num_flash));
             mhx_write(entries[new_selected].label, MHX_A_WHITE | MHX_A_INVERT);
             selected = new_selected;
         }
