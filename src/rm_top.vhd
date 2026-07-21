@@ -21,6 +21,13 @@ library ieee;
 use ieee.std_logic_1164.all;
 
 entity rm_top is
+generic (
+   -- true: CPU held in reset until firmware is uploaded over UART (bench
+   -- dev loop). false: CPU boots from the baked-in firmware_pkg image —
+   -- required for tester/release builds, where the menu partial must come
+   -- alive without a host attached.
+   G_UART_BOOT : boolean := true
+);
 port (
    sys_clk_i               : in    std_logic;
    sys_pps_i               : in    std_logic;
@@ -136,7 +143,7 @@ begin
 
    i_soc : entity work.picosoc_top
    generic map (
-      UART_BOOT => true
+      UART_BOOT => G_UART_BOOT
    )
    port map (
       clk          => sys_clk_i,
