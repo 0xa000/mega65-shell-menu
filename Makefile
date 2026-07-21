@@ -44,7 +44,8 @@ rm_elab: $(BUILD)/firmware_pkg.vhd
 
 # Step 3: out-of-context RM synthesis
 $(BUILD)/rm_picorv32_synth.dcp: $(BUILD)/firmware_pkg.vhd \
-		src/video_timing.vhd src/tmds_encoder.vhd \
+		src/video_timing.vhd src/types_pkg.vhd src/sync_reg.vhd \
+		src/hdmi_tx_encoder.vhd src/vga_to_hdmi.vhd \
 		src/chargen_rom.vhd src/vdp.vhd src/screen_ram.vhd src/color_ram.vhd \
 		src/sd_spi_ctrl.vhd src/c64kbd_to_matrix.vhd src/kbd_ctrl.vhd \
 		src/qspi_flash_s25flxxxl.vhdl \
