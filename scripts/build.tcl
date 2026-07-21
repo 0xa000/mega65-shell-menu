@@ -38,7 +38,15 @@ proc read_rm_sources {} {
    read_verilog $picorv32_v
    read_vhdl -vhdl2008 "$build_dir/firmware_pkg.vhd"
    read_vhdl -vhdl2008 "$root/src/video_timing.vhd"
-   read_vhdl -vhdl2008 "$root/src/tmds_encoder.vhd"
+   # HDMI encoder with full framing (video guard bands + once-per-frame AVI
+   # InfoFrame): Tyto vga_to_hdmi, vendored from the M2M controllers/HDMI set
+   # (LGPL, headers intact).  The vdp routes its RGB+sync through this instead
+   # of a bare-DVI encoder so picky sinks that reject a DVI-only stream lock
+   # the menu the same as democore.  Order: packages before users.
+   read_vhdl -vhdl2008 "$root/src/types_pkg.vhd"
+   read_vhdl -vhdl2008 "$root/src/sync_reg.vhd"
+   read_vhdl -vhdl2008 "$root/src/hdmi_tx_encoder.vhd"
+   read_vhdl -vhdl2008 "$root/src/vga_to_hdmi.vhd"
    read_vhdl -vhdl2008 "$root/src/chargen_rom.vhd"
    read_vhdl -vhdl2008 "$root/src/vdp.vhd"
    read_vhdl -vhdl2008 "$root/src/screen_ram.vhd"

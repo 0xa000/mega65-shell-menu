@@ -3,7 +3,7 @@
 -- Owns the whole video pipeline from timing generation to TMDS codes:
 --
 --   video_timing ─► char fetch (screen/colour RAM + chargen_rom) ─► palette
---                ─► tmds_encoder × 3 ─► tmds_o[29:0] ─► shell OSERDES
+--                ─► vga_to_hdmi (HDMI framing) ─► tmds_o[29:0] ─► shell OSERDES
 --
 -- 720p60: 1280×720 active, 1650×750 total, 74.25 MHz pixel clock
 -- (hdmi_clk_i from the shell).
@@ -31,6 +31,8 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+
+use work.types_pkg.all;   -- slv_9_0_t for the vga_to_hdmi TMDS bus
 
 entity vdp is
   port (
@@ -130,6 +132,9 @@ architecture rtl of vdp is
   signal stage3_rgb_r  : std_logic_vector(7 downto 0) := (others => '0');
   signal stage3_rgb_g  : std_logic_vector(7 downto 0) := (others => '0');
   signal stage3_rgb_b  : std_logic_vector(7 downto 0) := (others => '0');
+
+  -- Parallel TMDS symbols from vga_to_hdmi: (0)=ch0 blue/sync, (1)=green, (2)=red
+  signal tmds_hdmi     : slv_9_0_t(0 to 2);
 
   -- Colour registers synchronized into the hdmi_clk domain.  Quasi-static
   -- (the CPU writes them rarely), so a 2-FF-per-bit synchronizer is enough;
@@ -270,34 +275,44 @@ begin
     end if;
   end process;
 
-  -- TMDS encoders see stage3 pixel data and stage3 timing simultaneously
-  -- (see threading rule at top of file).
-
-  -- Channel 0 (blue): carries hsync/vsync control tokens during blanking.
-  i_enc_ch0 : entity work.tmds_encoder
+  -- Full HDMI framing (video guard bands + once-per-frame AVI InfoFrame) via
+  -- the Tyto encoder shared with the M2M cores.  A bare-DVI stream (the old
+  -- three tmds_encoder instances) is legal but some sinks refuse to lock it;
+  -- emitting proper HDMI makes the menu behave like democore on every monitor.
+  -- Audio is tied off (pcm_clken/pcm_acr held low); dvi='0' selects HDMI mode.
+  -- stage3 RGB + sync feed it directly (same alignment the encoders needed).
+  i_hdmi : entity work.vga_to_hdmi
     port map (
-      clk => clk_i, rst => rst_i,
-      de  => stage3_de, c0 => stage3_hsync, c1 => stage3_vsync,
-      d   => stage3_rgb_b,
-      q   => tmds_o(9 downto 0)
+      select_44100 => '0',
+      dvi          => '0',
+      vic          => x"04",   -- CTA VIC 4 = 1280x720p60
+      aspect       => "10",    -- 16:9
+      pix_rep      => '0',
+      vs_pol       => '1',     -- positive sync, matching video_timing
+      hs_pol       => '1',
+      vga_rst      => rst_i,
+      vga_clk      => clk_i,
+      vga_vs       => stage3_vsync,
+      vga_hs       => stage3_hsync,
+      vga_de       => stage3_de,
+      vga_r        => stage3_rgb_r,
+      vga_g        => stage3_rgb_g,
+      vga_b        => stage3_rgb_b,
+      pcm_rst      => rst_i,
+      pcm_clk      => clk_i,
+      pcm_clken    => '0',
+      pcm_l        => (others => '0'),
+      pcm_r        => (others => '0'),
+      pcm_acr      => '0',
+      pcm_n        => (others => '0'),
+      pcm_cts      => (others => '0'),
+      tmds         => tmds_hdmi
     );
 
-  -- Channel 1 (green): control bits fixed '0' during blanking.
-  i_enc_ch1 : entity work.tmds_encoder
-    port map (
-      clk => clk_i, rst => rst_i,
-      de  => stage3_de, c0 => '0', c1 => '0',
-      d   => stage3_rgb_g,
-      q   => tmds_o(19 downto 10)
-    );
-
-  -- Channel 2 (red): control bits fixed '0' during blanking.
-  i_enc_ch2 : entity work.tmds_encoder
-    port map (
-      clk => clk_i, rst => rst_i,
-      de  => stage3_de, c0 => '0', c1 => '0',
-      d   => stage3_rgb_r,
-      q   => tmds_o(29 downto 20)
-    );
+  -- Pack into the 30-bit bus the shell serialiser expects
+  -- (ch0 blue/sync, ch1 green, ch2 red).
+  tmds_o( 9 downto  0) <= tmds_hdmi(0);
+  tmds_o(19 downto 10) <= tmds_hdmi(1);
+  tmds_o(29 downto 20) <= tmds_hdmi(2);
 
 end architecture rtl;
