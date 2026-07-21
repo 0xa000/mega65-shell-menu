@@ -4,6 +4,10 @@ use ieee.numeric_std.all;
 
 -- QSPI flash controller (S25FLxxxL series) for the PicoRV32 SoC.
 --
+-- Supported chips (init hard-checks the JEDEC ID): S25FL128L (01 60 18,
+-- 16 MB — the Wukong board's S25FL128LAGMFI010) and S25FL256L (01 60 19,
+-- 32 MB).
+--
 -- Memory map (offsets from base address, bus_addr = cpu_mem_addr[9:2]):
 --   addr[9]='0', addr[2]='0'  QSPI_CTRL  write: action byte [7:0]
 --                                                 0x60=init  0x61=read  0x62=verify
@@ -11,7 +15,14 @@ use ieee.numeric_std.all;
 --                                                 0x67=erase32K  0x68=erase64K
 --                                         read:  bit 0=error  bit 1=busy
 --                                                bit 2=uninit_err  bit 3=internal_err
---   addr[9]='0', addr[2]='1'  QSPI_ADDR  32-bit flash block address (r/w)
+--   addr[9]='0', addr[3:2]="01"  QSPI_ADDR  32-bit flash block address (r/w)
+--   addr[9]='0', addr[3:2]="10"  QSPI_ID    read-only: [7:0] JEDEC manufacturer,
+--                                           [15:8]/[23:16] device ID bytes,
+--                                           [31:24] detected size in MB
+--                                           (0 until init has run)
+--   addr[9]='0', addr[3:2]="11"  QSPI_REGS  read-only debug: [7:0] SR1,
+--                                           [15:8] SR2, [23:16] CR1, [31:24] CR3
+--                                           (last values fetched by the FSM)
 --   addr[9]='1'               sector buffer  128 × 32-bit words (512 bytes)
 --                              CPU: full r/w with byte-enables; FSM: byte writes
 --
@@ -19,6 +30,15 @@ use ieee.numeric_std.all;
 -- Strobing a new action while busy is silently ignored.
 
 entity qspi_flash is
+  generic (
+    -- FSM tick prescaler (SCK = clk / (2 * G_TICK_DIV)).  The flash clock
+    -- reaches the chip through STARTUPE2.USRCCLKO (up to ~7.5 ns extra delay)
+    -- and the flash needs ~8 ns clock-to-out, so read data arrives 15-20 ns
+    -- after the FSM drives the falling edge.  At 100 MHz sys_clk the undivided
+    -- FSM sampled only 10 ns after — every read returned stale bus.  Div 4
+    -- gives a 40 ns sampling margin (12.5 MHz SCK).
+    G_TICK_DIV : positive := 4
+  );
   port (
     clk       : in  std_logic;
     resetn    : in  std_logic;
@@ -163,15 +183,15 @@ architecture behavioural of qspi_flash is
   signal qspi_clock_int : std_logic := '1';
   signal qspi_db_oe_int : std_logic := '0';
 
-  signal sr1 : unsigned(7 downto 0);
-  signal sr2 : unsigned(7 downto 0);
-  signal cr1 : unsigned(7 downto 0);
-  signal cr2 : unsigned(7 downto 0);
-  signal cr3 : unsigned(7 downto 0);
+  signal sr1 : unsigned(7 downto 0) := (others => '0');
+  signal sr2 : unsigned(7 downto 0) := (others => '0');
+  signal cr1 : unsigned(7 downto 0) := (others => '0');
+  signal cr2 : unsigned(7 downto 0) := (others => '0');
+  signal cr3 : unsigned(7 downto 0) := (others => '0');
 
   type flash_id_t is array(0 to 2) of unsigned(7 downto 0);
-  signal flash_id             : flash_id_t;
-  signal flash_size           : integer range 0 to 255;
+  signal flash_id             : flash_id_t := (others => (others => '0'));
+  signal flash_size           : integer range 0 to 255 := 0;
   signal flash_latency_cycles : integer range 0 to 15;
 
   signal flash_erase_block_size : unsigned(7 downto 0);
@@ -194,6 +214,12 @@ architecture behavioural of qspi_flash is
   signal action_strobe  : std_logic := '0';
   signal action_byte    : unsigned(7 downto 0) := (others => '0');
   signal spi_address_in : unsigned(31 downto 0) := (others => '0');
+
+  -- FSM tick prescaler; action strobes from the full-rate bus are latched in
+  -- action_pending/action_latched so a 1-cycle pulse is never missed.
+  signal tick_count     : integer range 0 to G_TICK_DIV - 1 := 0;
+  signal action_pending : std_logic := '0';
+  signal action_latched : unsigned(7 downto 0) := (others => '0');
 
   -- 512-byte sector buffer (CPU reads as 128 × 32-bit words; FSM writes bytes)
   type sector_buf_t is array(0 to 511) of unsigned(7 downto 0);
@@ -274,25 +300,44 @@ begin
                          std_logic_vector(sector_buf(word_idx * 4 + 1)) &
                          std_logic_vector(sector_buf(word_idx * 4));
 
-        elsif bus_addr(2) = '0' then
-          -- QSPI_CTRL
-          if bus_wstrb /= "0000" then
-            action_byte   <= unsigned(bus_wdata(7 downto 0));
-            action_strobe <= '1';
-          end if;
-          bus_rdata_r <= (others => '0');
-          bus_rdata_r(0) <= dev_error;
-          bus_rdata_r(1) <= dev_busy;
-          if dev_state = UNINITIALIZED   then bus_rdata_r(2) <= '1'; end if;
-          if dev_state = INTERNAL_ERROR  then bus_rdata_r(3) <= '1'; end if;
-
         else
-          -- QSPI_ADDR
-          if bus_wstrb /= "0000" then
-            spi_address_in <= unsigned(bus_wdata);
-          end if;
-          bus_rdata_r <= std_logic_vector(spi_address_in);
+          case bus_addr(3 downto 2) is
 
+            when "00" =>
+              -- QSPI_CTRL
+              if bus_wstrb /= "0000" then
+                action_byte   <= unsigned(bus_wdata(7 downto 0));
+                action_strobe <= '1';
+              end if;
+              bus_rdata_r <= (others => '0');
+              bus_rdata_r(0) <= dev_error;
+              bus_rdata_r(1) <= dev_busy;
+              if dev_state = UNINITIALIZED   then bus_rdata_r(2) <= '1'; end if;
+              if dev_state = INTERNAL_ERROR  then bus_rdata_r(3) <= '1'; end if;
+
+            when "01" =>
+              -- QSPI_ADDR
+              if bus_wstrb /= "0000" then
+                spi_address_in <= unsigned(bus_wdata);
+              end if;
+              bus_rdata_r <= std_logic_vector(spi_address_in);
+
+            when "10" =>
+              -- QSPI_ID: raw JEDEC ID + detected size, readable even when
+              -- init rejected the chip (that is its whole point)
+              bus_rdata_r <= std_logic_vector(to_unsigned(flash_size, 8)) &
+                             std_logic_vector(flash_id(2)) &
+                             std_logic_vector(flash_id(1)) &
+                             std_logic_vector(flash_id(0));
+
+            when others =>
+              -- QSPI_REGS: last SR/CR values the FSM fetched
+              bus_rdata_r <= std_logic_vector(cr3) &
+                             std_logic_vector(cr1) &
+                             std_logic_vector(sr2) &
+                             std_logic_vector(sr1);
+
+          end case;
         end if;
       end if;
     end if;
@@ -316,12 +361,21 @@ begin
         qspi_csn_int   <= '1';
         qspi_clock_int <= '1';
         qspi_db_oe_int <= '0';
+        tick_count     <= 0;
+        action_pending <= '0';
+      elsif tick_count /= G_TICK_DIV - 1 then
+        tick_count <= tick_count + 1;
+        if action_strobe = '1' then
+          action_pending <= '1';
+          action_latched <= action_byte;
+        end if;
       else
+        tick_count <= 0;
         dev_write <= '0';
 
-        if action_strobe = '1' and dev_busy = '0' then
+        if action_pending = '1' and dev_busy = '0' then
           if dev_state = UNINITIALIZED then
-            if action_byte = x"60" then
+            if action_latched = x"60" then
               dev_error <= '0';
               dev_state <= FLASH_RESET;
             else
@@ -329,7 +383,7 @@ begin
             end if;
           elsif dev_state = IDLE then
             dev_error <= '0';
-            case action_byte is
+            case action_latched is
               when x"60" =>
                 dev_state <= FLASH_RESET;
               when x"61" =>
@@ -357,6 +411,14 @@ begin
                 dev_state <= ERROR_IDLE;
             end case;
           end if;
+        end if;
+
+        -- Pending action consumed (or dropped while busy, matching the old
+        -- strobe semantics); a strobe landing on this same edge re-latches.
+        action_pending <= '0';
+        if action_strobe = '1' then
+          action_pending <= '1';
+          action_latched <= action_byte;
         end if;
 
         case dev_state is

@@ -5,6 +5,11 @@
  *   0x8004_0000  QSPI_CTRL  read  : bits [3:0] = {internal_err, uninit_err, busy, error}
  *                           write : action byte (see QSPI_ACT_* below)
  *   0x8004_0004  QSPI_ADDR  r/w   : 32-bit flash block address (byte address)
+ *   0x8004_0008  QSPI_ID    read  : [7:0] JEDEC manufacturer, [15:8]/[23:16]
+ *                                   device ID bytes, [31:24] detected size (MB);
+ *                                   valid even when init rejected the chip
+ *   0x8004_000C  QSPI_REGS  read  : [7:0] SR1, [15:8] SR2, [23:16] CR1, [31:24] CR3
+ *                                   (last values fetched by the controller)
  *   0x8004_0200..0x8004_03FC  sector buffer (128 × uint32_t, CPU r/w with byte-enables)
  *
  * Typical read sequence:
@@ -28,6 +33,8 @@
 
 #define QSPI_CTRL  (*(volatile unsigned int *)0x80040000u)
 #define QSPI_ADDR  (*(volatile unsigned int *)0x80040004u)
+#define QSPI_ID    (*(volatile unsigned int *)0x80040008u)
+#define QSPI_REGS  (*(volatile unsigned int *)0x8004000Cu)
 #define QSPI_BUF   ((volatile unsigned int *)0x80040200u)
 
 /* QSPI_CTRL read bits */

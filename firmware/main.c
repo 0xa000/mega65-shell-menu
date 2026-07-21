@@ -2,6 +2,7 @@
 
 #include "fat32.h"
 #include "mhexes.h"
+#include "qspi.h"
 #include "shell_desc.h"
 
 /*
@@ -69,6 +70,19 @@ int main(void)
 
     mhx_set_xy(0, 0);
     mhx_write("MEGA65 core loader (experimental)", MHX_A_WHITE);
+
+    /* QSPI bring-up diagnostic: the controller auto-inits at RM reset; show
+     * the outcome plus the raw JEDEC ID (valid even if the chip was rejected).
+     * Bounded wait in case a future action leaves the FSM polling forever. */
+    {
+        unsigned int timeout = 1000000;
+        while (qspi_busy() && --timeout) {}
+        const unsigned int id = QSPI_ID;
+        mhx_set_xy(0, 23);
+        mhx_writef("qspi e%u u%u i%u id %02x %02x %02x %uMB",
+                   qspi_err(), qspi_uninit_err(), qspi_internal_err(),
+                   id & 0xff, (id >> 8) & 0xff, (id >> 16) & 0xff, id >> 24);
+    }
 
 
     for (unsigned i = 0; i < num_files; ++i)
