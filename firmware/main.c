@@ -62,9 +62,6 @@ static void scan_flash_slot(entry_t *e, unsigned slot)
     e->slot     = (uint8_t)slot;
 
     char *p = e->label;
-    *p++ = (char)('0' + slot);
-    *p++ = ':';
-    *p++ = ' ';
 
     /* An action strobed while the controller is busy is silently dropped —
      * in a baked-firmware build the CPU can get here while the reset-time
@@ -112,18 +109,53 @@ static unsigned entry_row(unsigned idx, unsigned num_flash)
     return (idx < num_flash) ? 2 + idx : 3 + idx;
 }
 
+/* Source icons in the chargen ROM (custom glyphs at otherwise-unused
+ * screencodes 0x1E/0x1F, see src/chargen_rom.vhd):
+ *   SCR_CHIP   an IC/chip with pins  -> QSPI flash cores
+ *   SCR_SDCARD a memory card         -> SD-card partials/cores           */
+#define SCR_CHIP   0x1E
+#define SCR_SDCARD 0x1F
+
 static void draw_entry(entry_t *entries, unsigned idx, unsigned num_flash,
                        int selected)
 {
+    entry_t *e = &entries[idx];
+
     mhx_set_xy(0, entry_row(idx, num_flash));
-    mhx_write(entries[idx].label,
-              selected ? (MHX_A_WHITE | MHX_A_INVERT) : MHX_A_WHITE);
+    /* Persistent source icon in col 0 (keeps its colour when selected). */
+    if (e->is_flash)
+        mhx_putch(SCR_CHIP, MHX_A_LGREEN);
+    else
+        mhx_putch(SCR_SDCARD, MHX_A_LBLUE);
+
+    /* Label from col 2, leaving col 1 as the gap. */
+    mhx_write_xy(2, entry_row(idx, num_flash), e->label,
+                 selected ? (MHX_A_WHITE | MHX_A_INVERT) : MHX_A_WHITE);
 }
 
 static void message(char *text)
 {
     mhx_set_xy(0, ROW_MSG);
     mhx_write(text, MHX_A_WHITE);
+}
+
+/* Solid colour block: inverse space (all-bits-set glyph in the chargen ROM). */
+#define SCR_BLOCK 0xA0
+
+/* Title bar: the MEGA65 rainbow (dark red, orange, yellow, dark green,
+ * light blue, purple) as six colour blocks, then the loader title. The
+ * blocks (cols 0-5) plus the leading-space title exactly fill the 40 cols. */
+static void draw_header(void)
+{
+    static const uint8_t rainbow[6] = {
+        MHX_A_RED, MHX_A_ORANGE, MHX_A_YELLOW,
+        MHX_A_GREEN, MHX_A_LBLUE, MHX_A_PURPLE,
+    };
+
+    mhx_set_xy(0, 0);
+    for (unsigned i = 0; i < 6; ++i)
+        mhx_putch(SCR_BLOCK, rainbow[i]);
+    mhx_write(" MEGA65 core loader (experimental)", MHX_A_WHITE);
 }
 
 int main(void)
@@ -185,8 +217,7 @@ int main(void)
 
         mhx_clearscreen(0x20, MHX_A_WHITE | MHX_A_FLIP);
 
-        mhx_set_xy(0, 0);
-        mhx_write("MEGA65 core loader (experimental)", MHX_A_WHITE);
+        draw_header();
 
         if (!sd_ok)
             message("no sd card / not fat32");
